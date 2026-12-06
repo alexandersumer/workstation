@@ -1443,3 +1443,82 @@ fn watchdog_configuration_is_scoped_to_the_given_workspace() {
     assert!(plist.contains("<string>--notify</string>"));
     assert!(!factory.path().join(".artifacts").exists());
 }
+
+#[test]
+fn a_wait_left_unchanged_for_a_day_surfaces_as_stale_work_for_one_user_owner() {
+    let factory = Factory::new();
+    let put = |key: &str, owner: &str, state: &str| {
+        factory.run(&[
+            "put",
+            key,
+            "--repo",
+            "workspace/repository",
+            "--source",
+            "explicit",
+            "--owner",
+            owner,
+            "--capability",
+            "build",
+            "--state",
+            state,
+            "--due",
+            "1",
+            "--criterion",
+            "Outcome observed",
+            "--next-action",
+            "Run the check",
+            "--evidence",
+            "Link",
+        ])
+    };
+    put("parked", "Alexander Sumer", "blocked");
+    put("gated", "chat:local/1", "waiting");
+    put("fresh", "asumer", "waiting");
+    put("done", "chat:local/1", "verified");
+    factory
+        .db()
+        .execute(
+            "UPDATE work SET updated=unixepoch()-90000 WHERE key<>'fresh'",
+            [],
+        )
+        .unwrap();
+
+    let stale = factory.run(&["list", "--stale"])["items"].clone();
+    let keys: Vec<_> = stale
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["key"].clone())
+        .collect();
+    assert_eq!(keys, [json!("gated"), json!("parked")]);
+    let mine = factory.run(&["list", "--owner", "asumer"])["items"].clone();
+    assert_eq!(mine.as_array().unwrap().len(), 2);
+
+    let report = factory.run(&["status"]);
+    assert_eq!(report["stale"]["count"], 2);
+    assert_eq!(
+        report["stale"]["by_owner"],
+        json!([{"owner":"alexander","count":1},{"owner":"chat","count":1}])
+    );
+    assert!(report["alerts"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("Open factory work is stale")));
+}
+
+#[test]
+fn upgrading_the_ledger_merges_the_user_owner_spellings() {
+    let factory = Factory::new();
+    factory.run(&["status"]);
+    let db = factory.db();
+    db.execute(
+        "INSERT INTO work(key,repo,source,criterion,owner,next_action,capability,due,state,evidence,admitted,updated)
+         VALUES('legacy','w/r','explicit','c','Alexander Sumer','n','build',1,'waiting','e',0,1)",
+        [],
+    )
+    .unwrap();
+    db.pragma_update(None, "user_version", 2).unwrap();
+    drop(db);
+    let items = factory.run(&["list", "--owner", "alexander"])["items"].clone();
+    assert_eq!(items[0]["key"], "legacy");
+}

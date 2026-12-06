@@ -74,6 +74,9 @@ enum Action {
         /// List due candidates from enabled sources with an open repository slot.
         #[arg(long)]
         admission_candidates: bool,
+        /// List open work that is a day past due and unchanged for a day.
+        #[arg(long)]
+        stale: bool,
         #[arg(long, default_value_t = 50)]
         limit: u32,
         #[arg(long, default_value_t = 0)]
@@ -169,6 +172,19 @@ enum Lane {
 }
 
 const MERGE_CADENCE: i64 = 600;
+/// Open work this far past due and unchanged for as long needs a new move, not another wait.
+const STALE_AFTER: i64 = 86_400;
+/// Work waiting on the user, whichever name a worker recorded.
+const USER_OWNER: &str = "alexander";
+const USER_ALIASES: [&str; 3] = ["Alexander Sumer", "Alexander", "asumer"];
+
+fn canonical_owner(owner: String) -> String {
+    if USER_ALIASES.contains(&owner.as_str()) {
+        USER_OWNER.into()
+    } else {
+        owner
+    }
+}
 const LANES: [(Lane, i64); 8] = [
     (Lane::Resume, 1800),
     (Lane::Review, 1800),
@@ -414,22 +430,31 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
     let mut conn = Connection::open(db)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
-    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 2 {
+    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 3 {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? {
+        let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
+        match version {
             0 => {
                 tx.execute_batch(include_str!("factory/schema.sql"))?;
                 tx.execute("INSERT INTO installed VALUES (?1)", [timestamp])?;
             }
-            1 => {}
-            2 => {
+            1 | 2 => {}
+            3 => {
                 tx.commit()?;
                 return Ok(conn);
             }
             version => return Err(format!("unsupported factory database version {version}").into()),
         }
-        tx.execute_batch(include_str!("factory/repair.sql"))?;
-        tx.pragma_update(None, "user_version", 2)?;
+        if version < 2 {
+            tx.execute_batch(include_str!("factory/repair.sql"))?;
+        }
+        for alias in USER_ALIASES {
+            tx.execute(
+                "UPDATE work SET owner=?1 WHERE owner=?2",
+                [USER_OWNER, alias],
+            )?;
+        }
+        tx.pragma_update(None, "user_version", 3)?;
         tx.commit()?;
     }
     Ok(conn)
@@ -556,9 +581,11 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
             conflicts,
             repairs,
             admission_candidates,
+            stale,
             limit,
             offset,
         } => {
+            let owner = owner.map(canonical_owner);
             let pr_scope = pr
                 .map(|resource| {
                     pr_resource(&resource).map(|(repo, _)| (format!("{resource}:"), repo))
@@ -573,6 +600,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
                  AND (NOT ?5 OR ?13 OR (due<=?6 AND state IN ('ready','active','waiting','blocked')))
                  AND (NOT ?7 OR key GLOB 'pr:*:conflict')
                  AND (NOT ?14 OR repair_detected_at IS NOT NULL OR key GLOB 'pr:*:conflict')
+                 AND (NOT ?15 OR (state IN ('ready','active','waiting','blocked') AND due<=?6-?16 AND updated<=?6-?16))
                  AND (?8 IS NULL OR owner=?8)
                  AND (?9 IS NULL OR capability=?9)
                  AND (?10 IS NULL OR substr(owner,1,length(?10))=?10)
@@ -588,7 +616,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
                           CASE source WHEN 'explicit' THEN 0 ELSE 1 END,due,key
                  LIMIT ?3 OFFSET ?4",
             )?;
-            let items = query.query_map(params![repo, state.map(name), limit.clamp(1, 200), offset,due,now,conflicts,owner,capability,owner_prefix,pr_prefix,pr_repo,admission_candidates,repairs], |r| {
+            let items = query.query_map(params![repo, state.map(name), limit.clamp(1, 200), offset,due,now,conflicts,owner,capability,owner_prefix,pr_prefix,pr_repo,admission_candidates,repairs,stale,STALE_AFTER], |r| {
                 Ok(json!({"key":r.get::<_,String>(0)?,"repo":r.get::<_,String>(1)?,
                     "source":r.get::<_,String>(2)?,"criterion":r.get::<_,String>(3)?,
                     "owner":r.get::<_,String>(4)?,"next_action":r.get::<_,String>(5)?,
@@ -744,6 +772,8 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
                      Action for this turn: {intent}\nRecorded evidence: {evidence}\n\n\
                      Confirm the action against my latest scope and fresh evidence, then take it in the existing worktree. \
                      Continue independent authorized work and update this criterion with what advanced or the exact gate, owner, and next check.\n\n\
+                     If the recorded gate still holds, take the next step that removes it in this turn: retry it, use an authorized alternative that answers the same criterion, narrow or split the scope, or cancel work that no longer matters. \
+                     Reassign to me (owner alexander) only the single decision or grant that nothing else can supply, worded as one action with its link. Re-recording the same wait is not progress.\n\n\
                      For a full local integration environment or local timing benchmark, use the project's existing authorized hosted workflow and keep the original acceptance criteria. \
                      If the check specifically requires this Mac, leave it due and continue independent work unless I explicitly requested the local run.{}",
                     if repair {
@@ -853,7 +883,8 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
     }
 }
 
-fn put(tx: &Transaction<'_>, work: Work, admit: bool, now: i64) -> Result<Value> {
+fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Value> {
+    work.owner = canonical_owner(work.owner);
     for field in [&work.key, &work.repo, &work.owner, &work.capability] {
         required(field, 240)?;
     }
@@ -1411,6 +1442,23 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
     if !items.is_empty() {
         alerts.push("Eligible factory work is overdue".into());
     }
+    let stale_since = now - STALE_AFTER;
+    let mut by_owner = tx.prepare(
+        "SELECT CASE WHEN owner GLOB 'chat:*' THEN 'chat' ELSE owner END o, count(*) FROM work
+         WHERE state IN ('ready','active','waiting','blocked') AND due<=?1 AND updated<=?1
+         GROUP BY o ORDER BY count(*) DESC, o",
+    )?;
+    let stale_owners = by_owner
+        .query_map([stale_since], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let stale_total: i64 = stale_owners.iter().map(|(_, n)| n).sum();
+    if stale_total > 0 {
+        alerts.push("Open factory work is stale".into());
+    }
+    let stale = json!({"count":stale_total,"after_seconds":STALE_AFTER,
+        "by_owner":stale_owners.into_iter().map(|(o, n)| json!({"owner":o,"count":n})).collect::<Vec<_>>()});
     let mut unsettled = tx.prepare("SELECT id,resource,deadline FROM receipts WHERE result IN ('pending','unknown','observing','reverting')
          AND (deadline<=?1 OR (result<>'observing' AND prepared<=?2)) ORDER BY id LIMIT 50")?;
     let receipts = unsettled.query_map(params![now, now - 3600], |r| Ok(json!({
@@ -1420,6 +1468,6 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
         alerts.push("Factory writes need readback".into());
     }
     Ok(
-        json!({"schema_version":1,"lanes":lanes,"overdue":items,"unsettled":receipts,"alerts":alerts}),
+        json!({"schema_version":1,"lanes":lanes,"overdue":items,"stale":stale,"unsettled":receipts,"alerts":alerts}),
     )
 }
