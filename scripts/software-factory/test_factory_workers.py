@@ -21,13 +21,15 @@ class ResumeTests(unittest.TestCase):
     def test_directly_authorized_work_does_not_wait_for_intake_scoring(self):
         queue = RESUME["queue"]
         record = {
-            "state": "ready", "key": "direct-fix", "due": NOW, "owner": "resume",
+            "state": "ready", "key": "direct-fix", "repo": "w/r", "due": NOW, "owner": "resume",
             "source": "explicit", "criterion": "The reported regression is fixed",
             "next_action": "Reproduce the failure", "evidence": "User request",
         }
         unmeasured = {**record, "key": "discovered", "source": "jira", "admitted": True}
 
         def factory(_workspace, *args):
+            if args[0] == "build-slots":
+                return {"free": 2, "slots": [{"repo": "w/other"}]}
             return {"items": [record, unmeasured] if args[4] == "ready" else []}
 
         with patch.dict(queue.__globals__, factory=factory), patch.object(RESUME["time"], "time", return_value=NOW):
@@ -48,10 +50,9 @@ class ResumeTests(unittest.TestCase):
 
         def factory(workspace, command, *args):
             calls.append(command)
-            if command == "claim":
-                return {"claim": "claim", "resource": RESUME["BUILDER"], "expires": NOW + 1800}
-            if command == "release":
-                return {"released": True}
+            if command == "build-claim":
+                self.assertEqual(args, ("approval", "factory-resume", "--prerequisite-verified"))
+                raise RESUME["IntakeError"]("repository already has active builder work")
             if command == "list":
                 self.assertEqual(args[:3], ("--owner", "resume", "--state"))
                 return {"items": [item for item in (checks, build) if item["state"] == args[3]]}
@@ -62,9 +63,9 @@ class ResumeTests(unittest.TestCase):
             self.assertEqual(result["active"], ["build"])
             self.assertEqual(result["runnable"], [])
             self.assertEqual([item["key"] for item in result["recheck"]], ["approval"])
-            with self.assertRaisesRegex(RESUME["IntakeError"], "another build owns the slot"):
+            with self.assertRaisesRegex(RESUME["IntakeError"], "repository already has active builder work"):
                 reserve("/fixture", "resume", "approval", True)
-        self.assertEqual(calls[-1], "release")
+        self.assertEqual(calls[-1], "build-claim")
         self.assertNotIn("put", calls)
 
     def test_incomplete_outcome_metadata_does_not_hide_a_due_gate(self):

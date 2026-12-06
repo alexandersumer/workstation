@@ -1,5 +1,7 @@
 //! Local work and side-effect receipts shared by the Codex delivery schedules.
 
+mod access;
+mod progress;
 pub(crate) mod watchdog;
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -33,13 +35,86 @@ enum Action {
         run: i64,
         outcome: Coverage,
         #[arg(long)]
+        advanced: u32,
+        #[arg(long)]
         scanned: Option<u32>,
         #[arg(long)]
         eligible: Option<u32>,
         #[arg(long)]
         detail: Option<String>,
     },
-    /// Inspect coverage, missed schedules, and overdue work.
+    /// Count recorded advances before closing a run.
+    RunProgress { run: i64 },
+    /// Attach a substantive action to an open run and criterion.
+    Advance {
+        run: i64,
+        key: String,
+        kind: progress::AdvanceKind,
+        #[arg(long)]
+        evidence: String,
+    },
+    /// Acknowledge the first engineering action after an applied work dispatch.
+    DispatchStart {
+        receipt: i64,
+        #[arg(long)]
+        evidence: String,
+    },
+    /// Renew an open gate on the user's explicit instruction.
+    RenewGate {
+        key: String,
+        #[arg(long)]
+        evidence: String,
+    },
+    /// Take a gate after two days or return it to its originating chat.
+    RouteGate {
+        key: String,
+        #[arg(long)]
+        original_chat: bool,
+    },
+    /// Close a moot user ask from fresh provider or superseding evidence.
+    ReconcileAsk {
+        key: String,
+        reason: progress::AskDisposition,
+        #[arg(long)]
+        evidence: String,
+        #[arg(long)]
+        replacement: Option<String>,
+    },
+    /// Retire asks invalidated by a current pull request readback.
+    ReconcilePrAsks {
+        resource: String,
+        state: progress::PullRequestState,
+        #[arg(long, required_if_eq("state", "open"))]
+        head: Option<String>,
+        #[arg(long)]
+        evidence: String,
+    },
+    /// Reserve a repository-scoped builder slot for a single work item.
+    BuildClaim {
+        key: String,
+        worker: String,
+        #[arg(long)]
+        prerequisite_verified: bool,
+    },
+    /// Bind a leased item to a task worktree and record its first engineering action.
+    BuildStart(progress::BuildStart),
+    /// Inspect the shared builder slots.
+    BuildSlots,
+    /// Prepare or read back the Sydney daily decision digest.
+    Digest {
+        #[arg(long, conflicts_with = "delivered")]
+        check: bool,
+        #[arg(long, requires = "evidence")]
+        delivered: Option<String>,
+        #[arg(long, requires = "delivered")]
+        evidence: Option<String>,
+    },
+    /// Track and recover a shared credential or provider grant.
+    Access {
+        #[command(subcommand)]
+        command: access::Action,
+    },
+    /// Inspect coverage, missed schedules, progress, and overdue work.
     Status,
     /// Record or update an observable acceptance criterion.
     Put(Work),
@@ -67,6 +142,8 @@ enum Action {
         #[arg(long)]
         due: bool,
         #[arg(long)]
+        open: bool,
+        #[arg(long)]
         conflicts: bool,
         /// List PR repairs and their progress.
         #[arg(long)]
@@ -77,6 +154,9 @@ enum Action {
         /// List open work that is a day past due and unchanged for a day.
         #[arg(long)]
         stale: bool,
+        /// List gates ready for owner action, Resume, or a user decision.
+        #[arg(long)]
+        gate: Option<progress::GateStage>,
         #[arg(long, default_value_t = 50)]
         limit: u32,
         #[arg(long, default_value_t = 0)]
@@ -124,6 +204,9 @@ enum Action {
         /// Existing work assigned to the destination chat.
         #[arg(long, conflicts_with_all = ["before", "after"])]
         work: Option<String>,
+        /// Attribute the dispatch to this open run once its first action is recorded.
+        #[arg(long, requires = "work")]
+        run: Option<i64>,
         #[arg(long)]
         approval: Option<String>,
         #[arg(long)]
@@ -362,6 +445,9 @@ struct Work {
     /// Current external dependency and who or what clears it.
     #[arg(long)]
     dependency: Option<String>,
+    /// Replacement criterion key or link for canceled work.
+    #[arg(long)]
+    replacement: Option<String>,
 }
 
 fn name(value: impl ValueEnum) -> String {
@@ -430,7 +516,7 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
     let mut conn = Connection::open(db)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
-    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 3 {
+    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 4 {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
         match version {
@@ -438,8 +524,8 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
                 tx.execute_batch(include_str!("factory/schema.sql"))?;
                 tx.execute("INSERT INTO installed VALUES (?1)", [timestamp])?;
             }
-            1 | 2 => {}
-            3 => {
+            1..=3 => {}
+            4 => {
                 tx.commit()?;
                 return Ok(conn);
             }
@@ -454,7 +540,8 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
                 [USER_OWNER, alias],
             )?;
         }
-        tx.pragma_update(None, "user_version", 3)?;
+        tx.execute_batch(include_str!("factory/progress.sql"))?;
+        tx.pragma_update(None, "user_version", 4)?;
         tx.commit()?;
     }
     Ok(conn)
@@ -495,23 +582,28 @@ fn execute(options: Options) -> Result<Value> {
         return watchdog::run(&options.workspace, command, timestamp);
     }
     let mut conn = open(&options.workspace, timestamp)?;
+    if let Action::Access { command } = options.command {
+        return access::run(&mut conn, command);
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // The write lock may take long enough for a claim or deadline to expire.
-    let value = apply(&tx, options.command, now())?;
+    let value = apply(&tx, options.command, now(), &options.workspace)?;
     tx.commit()?;
     Ok(value)
 }
 
-fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
+fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> Result<Value> {
     match command {
         Action::Begin { lane } => {
             let merge = matches!(lane, Lane::MergeBitbucket | Lane::MergeGithub);
             let lane = name(lane);
             tx.execute(
-                "INSERT INTO runs(lane, started) VALUES (?1,?2)",
+                "INSERT INTO runs(lane,started,change_cursor) VALUES (?1,?2,(SELECT coalesce(max(id),0) FROM work_changes))",
                 params![lane, now],
             )?;
-            let mut run = json!({"run":tx.last_insert_rowid(),"lane":lane});
+            let id = tx.last_insert_rowid();
+            let expired = progress::expire_gates(tx, now, Some(id))?;
+            let mut run = json!({"run":id,"lane":lane,"expired":expired});
             if merge {
                 let policy = GUIDE
                     .split_once("\n## Drive PRs to merge\n\n")
@@ -526,6 +618,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
         Action::Finish {
             run,
             outcome,
+            advanced,
             scanned,
             eligible,
             detail,
@@ -543,10 +636,19 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
             if let Some(detail) = &detail {
                 required(detail, 600)?;
             }
+            let recorded: u32 =
+                tx.query_row("SELECT count(*) FROM advances WHERE run=?1", [run], |row| {
+                    row.get(0)
+                })?;
+            if advanced != recorded {
+                return Err(
+                    format!("--advanced must match {recorded} recorded distinct criteria").into(),
+                );
+            }
             let outcome = name(outcome);
             if tx.execute(
-                "UPDATE runs SET ended=?2,outcome=?3,scanned=?4,eligible=?5,detail=?6 WHERE id=?1 AND ended IS NULL",
-                params![run, now, outcome, scanned, eligible, detail],
+                "UPDATE runs SET ended=?2,outcome=?3,scanned=?4,eligible=?5,detail=?6,advanced=?7 WHERE id=?1 AND ended IS NULL",
+                params![run, now, outcome, scanned, eligible, detail, advanced],
             )? != 1 {
                 return Err("run missing or already finished".into());
             }
@@ -562,8 +664,46 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
                   AND result IN ('pending','unknown','observing','reverting'))",
                 [now],
             )?;
-            Ok(json!({"run":run,"outcome":outcome}))
+            Ok(json!({"run":run,"outcome":outcome,"advanced":advanced}))
         }
+        Action::RunProgress { run } => progress::count(tx, run),
+        Action::Advance {
+            run,
+            key,
+            kind,
+            evidence,
+        } => progress::advance(tx, run, &key, kind, &evidence, now),
+        Action::DispatchStart { receipt, evidence } => {
+            progress::dispatch_start(tx, receipt, &evidence, now)
+        }
+        Action::RenewGate { key, evidence } => progress::renew_gate(tx, &key, &evidence, now),
+        Action::RouteGate { key, original_chat } => {
+            progress::route_gate(tx, &key, original_chat, now)
+        }
+        Action::ReconcileAsk {
+            key,
+            reason,
+            evidence,
+            replacement,
+        } => progress::reconcile_ask(tx, &key, reason, &evidence, replacement.as_deref(), now),
+        Action::ReconcilePrAsks {
+            resource,
+            state,
+            head,
+            evidence,
+        } => progress::reconcile_pr_asks(tx, &resource, state, head.as_deref(), &evidence, now),
+        Action::BuildClaim {
+            key,
+            worker,
+            prerequisite_verified,
+        } => progress::build_claim(tx, &key, &worker, prerequisite_verified, now),
+        Action::BuildStart(start) => progress::build_start(tx, workspace, start, now),
+        Action::BuildSlots => progress::build_slots(tx, now),
+        Action::Digest {
+            check,
+            delivered,
+            evidence,
+        } => progress::digest(tx, check, delivered.zip(evidence), now),
         Action::Status => status(tx, now),
         Action::Put(work) => put(tx, work, false, now),
         Action::ObserveConflict(observation) => observe_conflict(tx, observation, now),
@@ -578,13 +718,16 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
             capability,
             state,
             due,
+            open,
             conflicts,
             repairs,
             admission_candidates,
             stale,
+            gate,
             limit,
             offset,
         } => {
+            progress::expire_gates(tx, now, None)?;
             let owner = owner.map(canonical_owner);
             let pr_scope = pr
                 .map(|resource| {
@@ -595,12 +738,14 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
             let mut query = tx.prepare(
                 "SELECT key,repo,source,criterion,owner,next_action,capability,due,state,evidence,admitted,
                  baseline,signal,decision,impact,corroboration,
-                 repair_detected_at,repair_started_at,repair_start_evidence,repair_verified_at,repair_dependency FROM work
+                 repair_detected_at,repair_started_at,repair_start_evidence,repair_verified_at,repair_dependency,gate_since,renewed_at,original_chat,replacement,gate_stage,build_worktree,build_started_at,build_first_action FROM factory_queue AS work
                  WHERE (?1 IS NULL OR repo=?1) AND (?2 IS NULL OR state=?2)
-                 AND (NOT ?5 OR ?13 OR (due<=?6 AND state IN ('ready','active','waiting','blocked')))
+                 AND (NOT ?5 OR ?13 OR ((due<=?6 OR gate_stage IS NOT NULL) AND state IN ('ready','active','waiting','blocked')))
                  AND (NOT ?7 OR key GLOB 'pr:*:conflict')
                  AND (NOT ?14 OR repair_detected_at IS NOT NULL OR key GLOB 'pr:*:conflict')
-                 AND (NOT ?15 OR (state IN ('ready','active','waiting','blocked') AND due<=?6-?16 AND updated<=?6-?16))
+                 AND (NOT ?15 OR (state IN ('ready','active','waiting','blocked') AND ((due<=?6-?16 AND max(updated,coalesce(renewed_at,0))<=?6-?16) OR gate_stage IS NOT NULL)))
+                 AND (?17 IS NULL OR gate_stage=?17)
+                 AND (NOT ?18 OR state IN ('ready','active','waiting','blocked'))
                  AND (?8 IS NULL OR owner=?8)
                  AND (?9 IS NULL OR capability=?9)
                  AND (?10 IS NULL OR substr(owner,1,length(?10))=?10)
@@ -612,11 +757,12 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
                      AND NOT EXISTS (SELECT 1 FROM work queued WHERE queued.repo=work.repo
                          AND queued.admitted=1 AND queued.state IN ('ready','active'))
                  ))
-                 ORDER BY CASE WHEN ?5 AND state IN ('waiting','blocked') THEN 1 ELSE 0 END,
+                 ORDER BY CASE WHEN gate_stage IS NOT NULL THEN 0 ELSE 1 END,
+                          CASE WHEN ?5 AND state IN ('waiting','blocked') THEN 1 ELSE 0 END,
                           CASE source WHEN 'explicit' THEN 0 ELSE 1 END,due,key
                  LIMIT ?3 OFFSET ?4",
             )?;
-            let items = query.query_map(params![repo, state.map(name), limit.clamp(1, 200), offset,due,now,conflicts,owner,capability,owner_prefix,pr_prefix,pr_repo,admission_candidates,repairs,stale,STALE_AFTER], |r| {
+            let items = query.query_map(params![repo, state.map(name), limit.clamp(1, 200), offset,due,now,conflicts,owner,capability,owner_prefix,pr_prefix,pr_repo,admission_candidates,repairs,stale,STALE_AFTER,gate.map(name),open], |r| {
                 Ok(json!({"key":r.get::<_,String>(0)?,"repo":r.get::<_,String>(1)?,
                     "source":r.get::<_,String>(2)?,"criterion":r.get::<_,String>(3)?,
                     "owner":r.get::<_,String>(4)?,"next_action":r.get::<_,String>(5)?,
@@ -627,7 +773,12 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
                     "impact":r.get::<_,Option<String>>(14)?,"corroboration":r.get::<_,Option<String>>(15)?,
                     "repair_detected_at":r.get::<_,Option<i64>>(16)?,"repair_started_at":r.get::<_,Option<i64>>(17)?,
                     "repair_start_evidence":r.get::<_,Option<String>>(18)?,"repair_verified_at":r.get::<_,Option<i64>>(19)?,
-                    "repair_dependency":r.get::<_,Option<String>>(20)?}))
+                    "repair_dependency":r.get::<_,Option<String>>(20)?,
+                    "gate_since":r.get::<_,Option<i64>>(21)?,"renewed_at":r.get::<_,Option<i64>>(22)?,
+                    "original_chat":r.get::<_,Option<String>>(23)?,"replacement":r.get::<_,Option<String>>(24)?,
+                    "gate_stage":r.get::<_,Option<String>>(25)?,
+                    "build_worktree":r.get::<_,Option<String>>(26)?,"build_started_at":r.get::<_,Option<i64>>(27)?,
+                    "build_first_action":r.get::<_,Option<String>>(28)?}))
             })?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(json!({"items":items}))
         }
@@ -654,7 +805,12 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
             resource,
             worker,
             seconds,
-        } => claim(tx, resource, worker, seconds, now),
+        } => {
+            if resource.starts_with("factory:builder:") || resource == "factory:resume:builder" {
+                return Err("reserve builder capacity through build-claim".into());
+            }
+            claim(tx, resource, worker, seconds, now)
+        }
         Action::Release { claim } => {
             if tx.execute("DELETE FROM claims WHERE token=?1 AND NOT EXISTS
                 (SELECT 1 FROM receipts WHERE token=?1 AND result IN ('pending','unknown','observing','reverting'))", [&claim])? != 1 {
@@ -691,6 +847,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
             before,
             after,
             work,
+            run,
             approval,
             deadline,
         } => {
@@ -721,6 +878,11 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
                 )
                 .optional()?
                 .ok_or("claim missing or expired")?;
+            if resource.starts_with("factory:builder:") {
+                return Err(
+                    "provider writes need a separate claim on the provider resource".into(),
+                );
+            }
             if action == Effect::Task && !resource.starts_with("pr:bitbucket/") {
                 return Err("a native task action needs a Bitbucket PR claim".into());
             }
@@ -785,12 +947,16 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
             } else {
                 None
             };
-            tx.execute("INSERT INTO receipts(resource,token,action,expected,intent,prior,target,approval,deadline,prepared,result)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'pending')",
-                params![resource,claim,name(action),expected,intent,before,work.or(after),approval,deadline,now])?;
-            let mut prepared = json!({"receipt":tx.last_insert_rowid(),"resource":resource});
+            if let Some(run) = run {
+                progress::require_open_run(tx, run)?;
+            }
+            tx.execute("INSERT INTO receipts(resource,token,action,expected,intent,prior,target,approval,deadline,prepared,result,factory_run,work_cursor)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'pending',?11,(SELECT coalesce(max(id),0) FROM work_changes))",
+                params![resource,claim,name(action),expected,intent,before,work.or(after),approval,deadline,now,run])?;
+            let receipt = tx.last_insert_rowid();
+            let mut prepared = json!({"receipt":receipt,"resource":resource});
             if let Some(message) = handoff {
-                prepared["message"] = json!(message);
+                prepared["message"] = json!(format!("{message}\n\nAfter the first command, edit, test, push, or verified write advances the criterion, update the criterion with the result and run factory dispatch-start {receipt} --evidence with that first result."));
             }
             Ok(prepared)
         }
@@ -879,7 +1045,9 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64) -> Result<Value> {
             }
             Ok(json!({"receipt":receipt,"result":result,"changed":previous != result}))
         }
-        Action::Guide | Action::Watchdog { .. } => unreachable!("handled outside the transaction"),
+        Action::Guide | Action::Watchdog { .. } | Action::Access { .. } => {
+            unreachable!("handled outside the transaction")
+        }
     }
 }
 
@@ -899,11 +1067,15 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
         &work.corroboration,
         &work.first_action,
         &work.dependency,
+        &work.replacement,
     ]
     .into_iter()
     .flatten()
     {
         required(field, 1200)?;
+    }
+    if work.replacement.is_some() && work.state != State::Canceled {
+        return Err("a replacement belongs on canceled work".into());
     }
     if work.due < 0 {
         return Err("due must be Unix seconds".into());
@@ -1011,8 +1183,8 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
         }
     }
     tx.execute("INSERT INTO work(key,repo,source,criterion,owner,next_action,capability,due,state,evidence,admitted,updated,baseline,signal,decision,impact,corroboration,
-        repair_started_at,repair_start_evidence,repair_dependency)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)
+        repair_started_at,repair_start_evidence,repair_dependency,replacement)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)
         ON CONFLICT(key) DO UPDATE SET criterion=excluded.criterion,owner=excluded.owner,
         next_action=excluded.next_action,capability=excluded.capability,due=excluded.due,state=excluded.state,
         evidence=excluded.evidence,admitted=excluded.admitted,updated=excluded.updated,
@@ -1022,10 +1194,10 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
         corroboration=coalesce(excluded.corroboration,work.corroboration),
         repair_started_at=coalesce(work.repair_started_at,excluded.repair_started_at),
         repair_start_evidence=coalesce(work.repair_start_evidence,excluded.repair_start_evidence),
-        repair_dependency=excluded.repair_dependency",
+        repair_dependency=excluded.repair_dependency,replacement=coalesce(excluded.replacement,work.replacement)",
         params![work.key,work.repo,source,work.criterion,work.owner,work.next_action,
             work.capability,work.due,state,work.evidence,admitted,now,work.baseline,work.signal,work.decision,work.impact,work.corroboration,
-            work.first_action.as_ref().map(|_| now),work.first_action,work.dependency])?;
+            work.first_action.as_ref().map(|_| now),work.first_action,work.dependency,work.replacement])?;
     Ok(json!({"key":work.key,"state":state,"admitted":admitted,"decision":decision}))
 }
 
@@ -1346,7 +1518,7 @@ fn receipts(
     include_resolved: bool,
     limit: u32,
 ) -> Result<Value> {
-    let mut query = tx.prepare("SELECT id,resource,action,expected,intent,prior,target,approval,deadline,prepared,result,evidence
+    let mut query = tx.prepare("SELECT id,resource,action,expected,intent,prior,target,approval,deadline,prepared,result,evidence,first_action_at,first_action,factory_run
         FROM receipts WHERE (?1 IS NULL OR resource=?1) AND (?2 IS NULL OR action=?2)
         AND (?3 OR result IN ('pending','unknown','observing','reverting'))
         ORDER BY CASE WHEN ?3 THEN -id ELSE id END LIMIT ?4")?;
@@ -1360,7 +1532,8 @@ fn receipts(
             "intent":r.get::<_,String>(4)?,"prior":r.get::<_,Option<String>>(5)?,
             "target":r.get::<_,Option<String>>(6)?,"approval":r.get::<_,Option<String>>(7)?,
             "deadline":r.get::<_,Option<i64>>(8)?,"prepared":r.get::<_,i64>(9)?,
-            "result":r.get::<_,String>(10)?,"evidence":r.get::<_,Option<String>>(11)?}),
+            "result":r.get::<_,String>(10)?,"evidence":r.get::<_,Option<String>>(11)?,
+            "first_action_at":r.get::<_,Option<i64>>(12)?,"first_action":r.get::<_,Option<String>>(13)?,"factory_run":r.get::<_,Option<i64>>(14)?}),
                 )
             },
         )?
@@ -1369,15 +1542,16 @@ fn receipts(
 }
 
 fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
+    let expired = progress::expire_gates(tx, now, None)?;
     let installed = tx.query_row("SELECT at FROM installed", [], |r| r.get::<_, i64>(0))?;
     let mut lanes = Vec::with_capacity(LANES.len());
     let mut alerts = Vec::new();
     for (lane, cadence) in LANES {
         let optional = matches!(lane, Lane::Intake | Lane::Robustness);
         let lane = name(lane);
-        let (started, ended, latest, detail, scanned, eligible) = tx
+        let (started, ended, latest, detail, scanned, eligible, advanced) = tx
             .query_row(
-                "SELECT started,ended,outcome,detail,scanned,eligible FROM runs WHERE lane=?1
+                "SELECT started,ended,outcome,detail,scanned,eligible,advanced FROM runs WHERE lane=?1
              ORDER BY ended IS NOT NULL DESC,id DESC LIMIT 1",
                 [&lane],
                 |r| {
@@ -1388,6 +1562,7 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
                         r.get::<_, Option<String>>(3)?,
                         r.get::<_, Option<u32>>(4)?,
                         r.get::<_, Option<u32>>(5)?,
+                        r.get::<_, Option<u32>>(6)?,
                     ))
                 },
             )
@@ -1408,8 +1583,15 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
         } else {
             installed
         };
-        let state = if now - last_finished.unwrap_or(first_expected) >= 2 * cadence {
+        let stalled = progress::stalled(tx, &lane)?;
+        let state = if stalled {
+            "stalled"
+        } else if now - last_finished.unwrap_or(first_expected) >= 2 * cadence {
             "overdue"
+        } else if advanced.is_some_and(|count| count > 0) {
+            "advancing"
+        } else if advanced == Some(0) && eligible.is_some_and(|count| count > 0) {
+            "no-progress"
         } else {
             match latest.as_deref() {
                 Some("complete") => "healthy",
@@ -1418,13 +1600,13 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
                 None => "starting",
             }
         };
-        if state == "overdue" || state == "degraded" {
+        if state == "overdue" || state == "degraded" || stalled {
             alerts.push(format!("{lane}: {state}"));
         }
         lanes.push(json!({"lane":lane,"state":state,"cadence_seconds":cadence,
             "started":started,"ended":ended,"coverage":latest,
             "last_complete":last_complete,"last_finished":last_finished,
-            "scanned":scanned,"eligible":eligible,"detail":detail}));
+            "scanned":scanned,"eligible":eligible,"advanced":advanced,"detail":detail}));
     }
     let mut overdue = tx.prepare(
         "SELECT key,owner,next_action,due,repair_detected_at,repair_started_at FROM work
@@ -1444,8 +1626,8 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
     }
     let stale_since = now - STALE_AFTER;
     let mut by_owner = tx.prepare(
-        "SELECT CASE WHEN owner GLOB 'chat:*' THEN 'chat' ELSE owner END o, count(*) FROM work
-         WHERE state IN ('ready','active','waiting','blocked') AND due<=?1 AND updated<=?1
+        "SELECT CASE WHEN owner GLOB 'chat:*' THEN 'chat' ELSE owner END o, count(*) FROM factory_queue
+         WHERE state IN ('ready','active','waiting','blocked') AND ((due<=?1 AND max(updated,coalesce(renewed_at,0))<=?1) OR gate_stage IS NOT NULL)
          GROUP BY o ORDER BY count(*) DESC, o",
     )?;
     let stale_owners = by_owner
@@ -1467,7 +1649,12 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
     if !receipts.is_empty() {
         alerts.push("Factory writes need readback".into());
     }
+    let gates = progress::gate_summary(tx)?;
+    let open_asks: u32 = tx.query_row(
+        "SELECT count(*) FROM work WHERE owner='alexander' AND state IN ('ready','active','waiting','blocked')",
+        [], |row| row.get(0),
+    )?;
     Ok(
-        json!({"schema_version":1,"lanes":lanes,"overdue":items,"stale":stale,"unsettled":receipts,"alerts":alerts}),
+        json!({"schema_version":1,"gates":gates,"open_asks":open_asks,"expired":expired,"lanes":lanes,"overdue":items,"stale":stale,"unsettled":receipts,"alerts":alerts}),
     )
 }

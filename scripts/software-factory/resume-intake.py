@@ -10,7 +10,6 @@ from pathlib import Path
 
 WORKCTL = str(Path.home() / ".local/bin/workctl")
 WORKSPACE = str(Path.home() / "atlassian")
-BUILDER = "factory:resume:builder"
 OUTCOME_FIELDS = ("baseline", "signal", "decision", "impact")
 
 
@@ -61,7 +60,10 @@ def queue(workspace, mode):
     active = sorted((item for item in items.values() if item["state"] == "active"), key=order)
     due = sorted((item for item in items.values() if item["due"] <= now), key=order)
     if mode == "start":
-        selected = [] if active else due
+        slots = factory(workspace, "build-slots")
+        occupied = {item["repo"] for item in active}
+        occupied.update(lease["repo"] for lease in slots["slots"])
+        selected = [item for item in due if item["repo"] not in occupied] if slots["free"] else []
         recheck = []
     else:
         selected = [item for item in due if item["state"] == "active"]
@@ -85,34 +87,12 @@ def runnable(item):
 
 
 def reserve(workspace, mode, key, prerequisite_verified):
-    lease = factory(workspace, "claim", BUILDER, f"factory-{mode}", "--seconds", "1800")
-    token = lease.get("claim")
-    if not isinstance(token, str) or not token or lease.get("resource") != BUILDER:
-        raise IntakeError("unexpected builder claim receipt")
-    try:
-        current = queue(workspace, mode)
-        available = current["runnable"]
-        if mode == "resume" and prerequisite_verified and not current["active"]:
-            available += [item for item in current["recheck"] if runnable(item)]
-        item = next((item for item in available if item["key"] == key), None)
-        if item is None:
-            raise IntakeError("work is no longer runnable or another build owns the slot")
-        if item["state"] != "active":
-            fields = ("repo", "source", "criterion", "owner", "next_action", "capability", "due", "evidence")
-            args = ["put", key, "--state", "active"]
-            for field in fields:
-                args.extend(("--" + field.replace("_", "-"), str(item[field])))
-            result = factory(workspace, *args)
-            if result.get("key") != key or result.get("state") != "active":
-                raise IntakeError("unexpected work reservation receipt")
-            item["state"] = "active"
-    except (IntakeError, KeyError) as error:
-        try:
-            factory(workspace, "release", token)
-        except IntakeError as release_error:
-            raise IntakeError(f"{error}; {release_error}") from error
-        raise IntakeError(str(error)) from error
-    return {"claim": token, "expires": lease["expires"], "item": item}
+    if mode == "start" and prerequisite_verified:
+        raise IntakeError("only Resume can reserve after verifying a prerequisite")
+    args = ["build-claim", key, f"factory-{mode}"]
+    if prerequisite_verified:
+        args.append("--prerequisite-verified")
+    return factory(workspace, *args)
 
 
 def main():

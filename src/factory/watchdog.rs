@@ -202,8 +202,8 @@ fn desktop_alerts(report: &Value) -> Vec<String> {
         let Some(name) = lane["lane"].as_str() else {
             continue;
         };
-        if lane["state"] == "overdue" {
-            alerts.push(format!("{name}: overdue"));
+        if let Some(state @ ("overdue" | "stalled")) = lane["state"].as_str() {
+            alerts.push(format!("{name}: {state}"));
         } else if lane["coverage"] == "failed" {
             alerts.push(format!("{name}: last run failed"));
         }

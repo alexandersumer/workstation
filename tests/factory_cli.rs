@@ -240,6 +240,8 @@ fn watchdog_marks_lanes_overdue_after_two_scheduled_intervals() {
             "finish",
             &run,
             "complete",
+            "--advanced",
+            "0",
             "--scanned",
             "0",
             "--eligible",
@@ -504,7 +506,7 @@ fn an_existing_conflict_survives_the_repair_progress_upgrade() {
         INSERT INTO installed VALUES (1);
         INSERT INTO work(key,repo,source,criterion,owner,next_action,capability,due,state,evidence,admitted,updated,signal)
         VALUES('pr:bitbucket/workspace/repository/12:conflict','workspace/repository','explicit','Fix conflict',
-          'merge-bitbucket','Recover Git access','Git repair',0,'blocked','SSH failure',0,1,'aa0123456789/bb0123456789');"
+          'merge-bitbucket','Recover Git access','Git repair',0,'blocked','SSH failure',0,unixepoch()-3600,'aa0123456789/bb0123456789');"
     ).unwrap();
     drop(db);
 
@@ -669,6 +671,8 @@ fn intake_and_robustness_join_the_watchdog_when_they_start() {
             "finish",
             &retry,
             "complete",
+            "--advanced",
+            "0",
             "--scanned",
             "0",
             "--eligible",
@@ -688,6 +692,8 @@ fn ongoing_partial_coverage_and_a_missed_schedule_have_distinct_health() {
         "finish",
         &run,
         "partial",
+        "--advanced",
+        "0",
         "--scanned",
         "12",
         "--detail",
@@ -725,6 +731,8 @@ fn ongoing_partial_coverage_and_a_missed_schedule_have_distinct_health() {
         "finish",
         &independent,
         "complete",
+        "--advanced",
+        "0",
         "--scanned",
         "1",
         "--eligible",
@@ -741,12 +749,25 @@ fn a_failed_queue_does_not_hide_an_independent_healthy_empty_queue() {
     let factory = Factory::new();
     let bb = factory.start("merge-bitbucket");
     let gh = factory.start("merge-github");
-    factory.fail(&["finish", &gh, "complete"], "scanned and eligible");
-    factory.run(&["finish", &bb, "failed", "--detail", "Bitbucket HTTP 401"]);
+    factory.fail(
+        &["finish", &gh, "complete", "--advanced", "0"],
+        "scanned and eligible",
+    );
+    factory.run(&[
+        "finish",
+        &bb,
+        "failed",
+        "--advanced",
+        "0",
+        "--detail",
+        "Bitbucket HTTP 401",
+    ]);
     factory.run(&[
         "finish",
         &gh,
         "complete",
+        "--advanced",
+        "0",
         "--scanned",
         "0",
         "--eligible",
@@ -767,6 +788,8 @@ fn a_failed_queue_does_not_hide_an_independent_healthy_empty_queue() {
         "finish",
         &retry,
         "complete",
+        "--advanced",
+        "0",
         "--scanned",
         "3",
         "--eligible",
@@ -774,7 +797,7 @@ fn a_failed_queue_does_not_hide_an_independent_healthy_empty_queue() {
     ]);
     assert_eq!(
         lane(&factory.run(&["status"]), "merge-bitbucket")["state"],
-        "healthy"
+        "no-progress"
     );
 }
 
@@ -832,6 +855,8 @@ fn competing_writes_and_a_lost_response_reconcile_before_retry() {
         "finish",
         &run,
         "complete",
+        "--advanced",
+        "0",
         "--scanned",
         "1",
         "--eligible",
@@ -1115,6 +1140,7 @@ fn dispatch_receipt_links_the_assigned_work_and_both_turns() {
         "--evidence",
         "Targeted tests passed",
     ]);
+    let run = factory.start("resume");
     let claim = factory.claim(chat);
     let mut prepare = [
         "prepare",
@@ -1126,6 +1152,8 @@ fn dispatch_receipt_links_the_assigned_work_and_both_turns() {
         "other-work",
         "--intent",
         "Resume the exact next action",
+        "--run",
+        &run,
     ];
     factory.fail(&prepare, "assigned to the claimed chat");
     prepare[6] = key;
@@ -1170,6 +1198,56 @@ fn dispatch_receipt_links_the_assigned_work_and_both_turns() {
     assert_eq!(dispatch["expected"], "previous-turn");
     assert_eq!(dispatch["prior"], "delivery-turn");
     assert_eq!(dispatch["target"], key);
+    assert!(dispatch["first_action_at"].is_null());
+    assert_eq!(factory.run(&["run-progress", &run])["advanced"], 0);
+    factory.fail(
+        &[
+            "dispatch-start",
+            &receipt,
+            "--evidence",
+            "Git push succeeded",
+        ],
+        "criterion before acknowledging",
+    );
+    factory.run(&[
+        "finish",
+        &run,
+        "complete",
+        "--scanned",
+        "1",
+        "--eligible",
+        "1",
+        "--advanced",
+        "0",
+    ]);
+    record_work(
+        &factory,
+        key,
+        "workspace/repository",
+        chat,
+        "active",
+        "Git push succeeded",
+        "0",
+    );
+    assert_eq!(
+        factory.run(&[
+            "dispatch-start",
+            &receipt,
+            "--evidence",
+            "Git push succeeded"
+        ])["recorded"],
+        true
+    );
+    assert_eq!(
+        factory.run(&[
+            "dispatch-start",
+            &receipt,
+            "--evidence",
+            "Git push succeeded"
+        ])["recorded"],
+        false
+    );
+    assert_eq!(lane(&factory.run(&["status"]), "resume")["advanced"], 1);
     let due = factory.run(&["list", "--owner-prefix", "chat:", "--due"]);
     assert_eq!(due["items"][0]["key"], key);
     assert_eq!(due["items"][0]["state"], "active");
@@ -1509,11 +1587,30 @@ fn a_wait_left_unchanged_for_a_day_surfaces_as_stale_work_for_one_user_owner() {
 #[test]
 fn upgrading_the_ledger_merges_the_user_owner_spellings() {
     let factory = Factory::new();
-    factory.run(&["status"]);
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let dir = factory.path().join(".artifacts/software-factory");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&dir)
+        .unwrap();
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(dir.join("state.sqlite3"))
+        .unwrap();
     let db = factory.db();
+    db.execute_batch(include_str!("../src/factory/schema.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../src/factory/repair.sql"))
+        .unwrap();
+    db.execute("INSERT INTO installed VALUES (unixepoch())", [])
+        .unwrap();
     db.execute(
         "INSERT INTO work(key,repo,source,criterion,owner,next_action,capability,due,state,evidence,admitted,updated)
-         VALUES('legacy','w/r','explicit','c','Alexander Sumer','n','build',1,'waiting','e',0,1)",
+         VALUES('legacy','w/r','explicit','c','Alexander Sumer','n','build',1,'waiting','e',0,unixepoch())",
         [],
     )
     .unwrap();
@@ -1521,4 +1618,357 @@ fn upgrading_the_ledger_merges_the_user_owner_spellings() {
     drop(db);
     let items = factory.run(&["list", "--owner", "alexander"])["items"].clone();
     assert_eq!(items[0]["key"], "legacy");
+}
+
+fn record_work(
+    factory: &Factory,
+    key: &str,
+    repo: &str,
+    owner: &str,
+    state: &str,
+    evidence: &str,
+    due: &str,
+) {
+    factory.run(&[
+        "put",
+        key,
+        "--repo",
+        repo,
+        "--owner",
+        owner,
+        "--state",
+        state,
+        "--source",
+        "explicit",
+        "--criterion",
+        "Verify the outcome",
+        "--next-action",
+        "Run the targeted fixture",
+        "--capability",
+        "build",
+        "--evidence",
+        evidence,
+        "--due",
+        due,
+    ]);
+}
+
+#[test]
+fn three_eligible_zero_advance_runs_stall_and_a_proven_action_clears_the_alert() {
+    let factory = Factory::new();
+    record_work(
+        &factory,
+        "work",
+        "w/r",
+        "review",
+        "ready",
+        "Last fixture",
+        "1",
+    );
+    for expected in ["no-progress", "no-progress", "stalled"] {
+        let run = factory.start("review");
+        record_work(
+            &factory,
+            "work",
+            "w/r",
+            "review",
+            "ready",
+            "Last fixture",
+            "2",
+        );
+        factory.fail(
+            &["advance", &run, "work", "test", "--evidence", "Rechecked"],
+            "qualifying",
+        );
+        factory.fail(
+            &[
+                "finish",
+                &run,
+                "complete",
+                "--scanned",
+                "1",
+                "--eligible",
+                "1",
+                "--advanced",
+                "1",
+            ],
+            "must match 0",
+        );
+        factory.run(&[
+            "finish",
+            &run,
+            "complete",
+            "--scanned",
+            "1",
+            "--eligible",
+            "1",
+            "--advanced",
+            "0",
+            "--detail",
+            "Fixture could not run",
+        ]);
+        assert_eq!(lane(&factory.run(&["status"]), "review")["state"], expected);
+    }
+    let status = factory.run(&["status"]);
+    assert!(status["alerts"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("review: stalled")));
+    let run = factory.start("review");
+    record_work(
+        &factory,
+        "work",
+        "w/r",
+        "review",
+        "verified",
+        "Targeted fixture passed",
+        "2",
+    );
+    let advance = [
+        "advance",
+        &run,
+        "work",
+        "test",
+        "--evidence",
+        "Fixture completed at revision 123",
+    ];
+    assert_eq!(factory.run(&advance)["advanced"], 1);
+    assert_eq!(factory.run(&advance)["advanced"], 1);
+    factory.run(&[
+        "finish",
+        &run,
+        "partial",
+        "--scanned",
+        "1",
+        "--eligible",
+        "1",
+        "--advanced",
+        "1",
+        "--detail",
+        "Fixture passed, secondary source unavailable",
+    ]);
+    assert_eq!(
+        lane(&factory.run(&["status"]), "review")["state"],
+        "advancing"
+    );
+}
+
+#[test]
+fn changing_a_wait_or_routing_it_preserves_the_gate_ladder_and_expiry() {
+    let factory = Factory::new();
+    let key = "gate";
+    record_work(
+        &factory,
+        key,
+        "w/r",
+        "chat:local/project",
+        "waiting",
+        "Wait for test",
+        "9999999999",
+    );
+    factory
+        .db()
+        .execute(
+            "UPDATE work SET gate_since=unixepoch()-86401 WHERE key=?1",
+            [key],
+        )
+        .unwrap();
+    record_work(
+        &factory,
+        key,
+        "w/r",
+        "review",
+        "blocked",
+        "Same wait restated",
+        "9999999998",
+    );
+    assert_eq!(
+        factory.run(&["list", "--due", "--stale", "--gate", "owner"])["items"][0]["key"],
+        key
+    );
+    factory.fail(&["route-gate", key], "not ready");
+    factory
+        .db()
+        .execute(
+            "UPDATE work SET gate_since=unixepoch()-172801 WHERE key=?1",
+            [key],
+        )
+        .unwrap();
+    assert_eq!(
+        factory.run(&["route-gate", key, "--original-chat"])["owner"],
+        "chat:local/project"
+    );
+    assert_eq!(factory.run(&["route-gate", key])["owner"], "resume");
+    factory
+        .db()
+        .execute(
+            "UPDATE work SET gate_since=unixepoch()-259201 WHERE key=?1",
+            [key],
+        )
+        .unwrap();
+    assert_eq!(factory.run(&["status"])["gates"]["decision"], 1);
+    factory.run(&["renew-gate", key, "--evidence", "User renewed test scope"]);
+    assert_eq!(
+        factory.run(&["list", "--gate", "decision"])["items"],
+        json!([])
+    );
+    factory.db().execute("UPDATE work SET gate_since=unixepoch()-604801,renewed_at=unixepoch()-604801 WHERE key=?1", [key]).unwrap();
+    assert_eq!(factory.run(&["status"])["expired"], 1);
+    let item = &factory.run(&["list", "--state", "canceled"])["items"][0];
+    assert!(item["evidence"]
+        .as_str()
+        .unwrap()
+        .contains("Same wait restated"));
+    assert!(item["evidence"].as_str().unwrap().contains("expired"));
+    assert_eq!(factory.run(&["status"])["expired"], 0);
+}
+
+#[test]
+fn build_leases_are_repository_scoped_and_only_a_worktree_action_starts_work() {
+    let factory = Factory::new();
+    for (key, repo) in [
+        ("one", "w/one"),
+        ("other", "w/one"),
+        ("two", "w/two"),
+        ("three", "w/three"),
+        ("four", "w/four"),
+    ] {
+        record_work(
+            &factory,
+            key,
+            repo,
+            "resume",
+            "ready",
+            "Authorized fix",
+            "0",
+        );
+    }
+    let one = factory.run(&["build-claim", "one", "intake"]);
+    factory.fail(
+        &["build-claim", "other", "resume"],
+        "no free builder slot for this repository",
+    );
+    factory.run(&["build-claim", "two", "intake"]);
+    factory.run(&["build-claim", "three", "intake"]);
+    factory.fail(&["build-claim", "four", "intake"], "no free builder slot");
+    assert_eq!(factory.run(&["build-slots"])["free"], 0);
+    assert_eq!(
+        factory.run(&["list", "--state", "active"])["items"],
+        json!([])
+    );
+
+    let tree = factory.path().join(".worktrees/w-one");
+    let primary = factory.path().join("primary");
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(factory.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "--quiet", primary.to_str().unwrap()]);
+    git(&[
+        "-C",
+        primary.to_str().unwrap(),
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ]);
+    std::fs::create_dir(tree.parent().unwrap()).unwrap();
+    git(&[
+        "-C",
+        primary.to_str().unwrap(),
+        "worktree",
+        "add",
+        "--quiet",
+        "--detach",
+        tree.to_str().unwrap(),
+    ]);
+    let run = factory.start("intake");
+    let token = one["claim"].as_str().unwrap();
+    assert_eq!(
+        factory.run(&[
+            "build-start",
+            token,
+            &run,
+            "--worktree",
+            tree.to_str().unwrap(),
+            "--evidence",
+            "Targeted fixture reproduced the failure",
+            "--next-action",
+            "Add regression test"
+        ])["advanced"],
+        1
+    );
+    assert!(
+        factory.run(&["list", "--state", "active"])["items"][0]["build_started_at"].is_number()
+    );
+    factory.run(&["release", token]);
+    assert_eq!(factory.run(&["build-slots"])["free"], 1);
+    factory.fail(
+        &["build-claim", "other", "resume"],
+        "repository already has active",
+    );
+    assert_eq!(
+        factory.run(&["build-claim", "four", "intake"])["slot"],
+        one["slot"]
+    );
+}
+
+#[test]
+fn observed_pr_head_and_terminal_state_only_cancel_obsolete_asks() {
+    let factory = Factory::new();
+    let pr = "pr:bitbucket/w/r/1";
+    let head = "0123456789abcdef0123456789abcdef01234567";
+    let approval = format!("{pr}:approval:{head}");
+    let finding = format!("{pr}:review-blocker:finding");
+    let acceptance = format!("{pr}:runtime");
+    for key in [&approval, &finding, &acceptance] {
+        record_work(
+            &factory,
+            key,
+            "w/r",
+            "alexander",
+            "waiting",
+            "Current operator ask",
+            "0",
+        );
+    }
+    let reconcile = |state, source| {
+        factory.run(&[
+            "reconcile-pr-asks",
+            pr,
+            state,
+            "--head",
+            source,
+            "--evidence",
+            "Fresh Bitbucket readback",
+        ])
+    };
+    assert_eq!(reconcile("open", head)["canceled"], json!([]));
+    assert_eq!(
+        reconcile("open", "aa0123456789")["canceled"],
+        json!([approval])
+    );
+    assert_eq!(
+        reconcile("merged", "aa0123456789")["canceled"],
+        json!([finding])
+    );
+    assert_eq!(
+        factory.run(&["list", "--owner", "alexander", "--open"])["items"][0]["key"],
+        acceptance
+    );
 }

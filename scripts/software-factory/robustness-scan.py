@@ -297,16 +297,9 @@ def scan(state, now, scope, work=None):
     outcome = "complete" if complete else "partial" if any(result["complete"] for result in coverage) or found else "failed"
     carried = sum(item["alert_id"] not in found for item in retained)
     builds_scanned = sum(sample["scanned"] for sample in samples)
-    adverse_builds = sum(
-        bool(sample["builds"] and sample["builds"][0]["result"] in {"FAILED", "ERROR"}
-             and sample["builds"][0]["completed_ms"] > now - 4 * 60 * MINUTE)
-        for sample in samples
-    )
-    actionable_work = [item for item in owned_work if item["state"] != "blocked"]
     receipt = {"at_ms": now, "outcome": outcome, "coverage": coverage,
                "focus": focus, "distinct_alerts": len(found), "due_groups": len(candidates),
-               "scanned": len(found) + builds_scanned + carried + len(owned_work),
-               "eligible": len(candidates) + adverse_builds + len(actionable_work)}
+               "scanned": len(found) + builds_scanned + carried + len(owned_work)}
     state["receipts"] = [*state.get("receipts", [])[-47:], receipt]
     return {**receipt, "candidates": candidates[:3], "build_samples": samples, "due_work": owned_work[:3]}
 
@@ -371,36 +364,31 @@ def due_work(workspace):
 
 def scan_with_receipt(state, now, workspace, checkpoint):
     run = None
+    expired = 0
     issue = None
     try:
         receipt = factory(workspace, "begin", "robustness")
         if type(receipt.get("run")) is not int or receipt["run"] < 1:
             raise IncompleteScan("workctl factory begin: invalid run receipt")
         run = str(receipt["run"])
+        expired = receipt.get("expired", 0)
     except IncompleteScan as error:
         issue = str(error)
     try:
         result = scan(state, now, read_scope(checkpoint.with_name("scope.json"), workspace), due_work(workspace))
         if run:
             result["factory_run"] = int(run)
+            result["factory_advanced"] = expired
             state["receipts"][-1]["factory_run"] = int(run)
         save(state, checkpoint)
     except Exception:
         if run:
             try:
-                factory(workspace, "finish", run, "failed", "--detail", "Robustness scanner could not finish or save its checkpoint")
+                factory(workspace, "finish", run, "failed", "--advanced", str(expired), "--detail", "Robustness scanner could not finish or save its checkpoint")
             except IncompleteScan as error:
                 print(error, file=sys.stderr)
         raise
 
-    if run:
-        gaps = [f"{item['source']}: {item['reason']}" for item in result["coverage"] if not item["complete"]]
-        detail = "; ".join(gaps) if gaps else "Read due sweep work, alert routes, settled ALTA soak, and rotating main-branch samples"
-        try:
-            factory(workspace, "finish", run, result["outcome"], "--scanned", str(result["scanned"]),
-                    "--eligible", str(result["eligible"]), "--detail", detail[:550])
-        except IncompleteScan as error:
-            issue = str(error)
     if issue:
         result["factory_error"] = issue
     return result
