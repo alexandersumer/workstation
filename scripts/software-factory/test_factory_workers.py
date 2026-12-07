@@ -6,6 +6,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,8 +14,41 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent
 RESUME = runpy.run_path(str(ROOT / "resume-intake.py"))
 ROBUSTNESS = runpy.run_path(str(ROOT / "robustness-scan.py"))
+BUDGET = runpy.run_path(str(ROOT / "budget.py"))
 NOW = 1796092812
 MINUTE = 60_000
+
+
+def local(day, hour=12):
+    return int(time.mktime((2026, 6, day, hour, 0, 0, 0, 0, -1)))
+
+
+class BudgetTests(unittest.TestCase):
+    def mode(self, spent, now):
+        return BUDGET["assess"](spent, 10_000, now)["mode"]
+
+    def test_spend_on_pace_runs_normally_and_reports_the_month_position(self):
+        result = BUDGET["assess"](5_000, 10_000, local(16))
+        self.assertEqual(result["mode"], "normal")
+        self.assertEqual(result["remaining"], 5_000)
+        self.assertLess(result["projected"], 10_000)
+
+    def test_spend_ahead_of_pace_throttles(self):
+        self.assertEqual(self.mode(4_000, local(10)), "throttle")
+
+    def test_early_month_spend_does_not_throttle_on_a_short_sample(self):
+        self.assertEqual(self.mode(900, local(2)), "normal")
+        self.assertEqual(self.mode(900, local(3)), "throttle")
+
+    def test_nearly_spent_budget_stops_at_any_point_in_the_month(self):
+        self.assertEqual(self.mode(9_500, local(1, 1)), "stop")
+        self.assertEqual(self.mode(9_499, local(30, 23)), "normal")
+
+    def test_cli_prints_one_json_object(self):
+        output = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "budget.py"), "--spent", "12.5", "--now", str(local(16))],
+            capture_output=True, text=True, check=True).stdout
+        self.assertEqual(set(json.loads(output)), {"mode", "spent", "budget", "pace", "projected", "remaining"})
 
 
 class ResumeTests(unittest.TestCase):
