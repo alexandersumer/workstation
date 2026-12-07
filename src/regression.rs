@@ -266,6 +266,15 @@ fn test_delivery_skills_keep_working_until_done() -> Result<()> {
             ],
         ),
         ("fix-failures", &["wait for it inside the turn"]),
+        (
+            "drive-to-completion",
+            &[
+                "Reading state and reporting it is not progress",
+                "credential renewal, browser sign-in, and MFA prompts",
+                "Never re-ask or re-check an unchanged blocker",
+                "do it in this turn instead of reporting it",
+            ],
+        ),
     ];
 
     for (skill_name, expected_fragments) in contracts {
