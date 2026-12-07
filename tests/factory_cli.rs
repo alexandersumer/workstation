@@ -1947,6 +1947,7 @@ fn observed_pr_head_and_terminal_state_only_cancel_obsolete_asks() {
             "0",
         );
     }
+    let run = factory.start("resume");
     let reconcile = |state, source| {
         factory.run(&[
             "reconcile-pr-asks",
@@ -1956,6 +1957,8 @@ fn observed_pr_head_and_terminal_state_only_cancel_obsolete_asks() {
             source,
             "--evidence",
             "Fresh Bitbucket readback",
+            "--run",
+            &run,
         ])
     };
     assert_eq!(reconcile("open", head)["canceled"], json!([]));
@@ -1967,6 +1970,7 @@ fn observed_pr_head_and_terminal_state_only_cancel_obsolete_asks() {
         reconcile("merged", "aa0123456789")["canceled"],
         json!([finding])
     );
+    assert_eq!(reconcile("merged", "aa0123456789")["advanced"], 2);
     assert_eq!(
         factory.run(&["list", "--owner", "alexander", "--open"])["items"][0]["key"],
         acceptance

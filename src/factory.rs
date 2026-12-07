@@ -88,6 +88,8 @@ enum Action {
         head: Option<String>,
         #[arg(long)]
         evidence: String,
+        #[arg(long)]
+        run: Option<i64>,
     },
     /// Reserve a repository-scoped builder slot for a single work item.
     BuildClaim {
@@ -691,7 +693,10 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             state,
             head,
             evidence,
-        } => progress::reconcile_pr_asks(tx, &resource, state, head.as_deref(), &evidence, now),
+            run,
+        } => {
+            progress::reconcile_pr_asks(tx, &resource, state, head.as_deref(), &evidence, run, now)
+        }
         Action::BuildClaim {
             key,
             worker,
@@ -932,7 +937,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                     "Use my $drive-to-completion skill to continue the existing task.\n\n\
                      Factory criterion: {key}\nRepository: {repo}\nOutcome to verify: {criterion}\n\
                      Action for this turn: {intent}\nRecorded evidence: {evidence}\n\n\
-                     Confirm the action against my latest scope and fresh evidence, then take it in the existing worktree. \
+                     An unfinished acceptance criterion of this chat’s own task is in scope. Respect my latest explicit pause, cancellation, or advice-only or planning-only limit. Recheck the evidence and take the action in the existing worktree. \
                      Continue independent authorized work and update this criterion with what advanced or the exact gate, owner, and next check.\n\n\
                      If the recorded gate still holds, take the next step that removes it in this turn: retry it, use an authorized alternative that answers the same criterion, narrow or split the scope, or cancel work that no longer matters. \
                      Reassign to me (owner alexander) only the single decision or grant that nothing else can supply, worded as one action with its link. Re-recording the same wait is not progress.\n\n\

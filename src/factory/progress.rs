@@ -421,7 +421,8 @@ pub(super) fn digest(
         "SELECT key,next_action,evidence,original_chat,owner,criterion FROM factory_queue
          WHERE state IN ('ready','active','waiting','blocked')
            AND (owner='alexander' OR gate_stage='decision')
-         ORDER BY (capability LIKE 'access%') DESC, (key LIKE '%:approval:%') DESC,
+         ORDER BY (capability='production rollout decision' OR key LIKE '%:rollback-gate:%') DESC,
+                  (capability LIKE 'access%') DESC, (key LIKE '%:approval:%') DESC,
                   (source='explicit') DESC, (impact IS NOT NULL) DESC, due,key",
     )?;
     let rows = query.query_map([], |row| {
@@ -554,12 +555,16 @@ pub(super) fn reconcile_pr_asks(
     state: PullRequestState,
     head: Option<&str>,
     evidence: &str,
+    run: Option<i64>,
     now: i64,
 ) -> Result<Value> {
     pr_resource(resource)?;
     required(evidence, 1000)?;
     if head.is_some_and(|head| !is_git_hash(head)) {
         return Err("source revision must be a Git commit hash".into());
+    }
+    if let Some(run) = run {
+        require_open_run(tx, run)?;
     }
     let prefix = format!("{resource}:");
     let mut query = tx.prepare(
@@ -601,8 +606,15 @@ pub(super) fn reconcile_pr_asks(
         };
         if let Some(reason) = reason {
             reconcile_ask(tx, &key, reason, evidence, None, now)?;
+            if let Some(run) = run {
+                record(tx, run, &key, "cancellation", evidence, now)?;
+            }
             canceled.push(key);
         }
     }
-    Ok(json!({"resource":resource,"canceled":canceled}))
+    let mut result = json!({"resource":resource,"canceled":canceled});
+    if let Some(run) = run {
+        result["advanced"] = count(tx, run)?["advanced"].clone();
+    }
+    Ok(result)
 }

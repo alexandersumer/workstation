@@ -20,7 +20,7 @@ def read_json(*args):
     return json.loads(result.stdout)
 
 
-def reconcile(workspace, reference):
+def reconcile(workspace, reference, run):
     resource, provider, repo, number = reference
     try:
         if provider == "bitbucket":
@@ -38,6 +38,8 @@ def reconcile(workspace, reference):
             raise ValueError("unrecognized provider state")
         args = [WORKCTL, "--json", "factory", "--workspace", workspace, "reconcile-pr-asks",
                 resource, state, "--evidence", f"{url} provider state {state}, source {head or 'unavailable'}"]
+        if run is not None:
+            args.extend(("--run", str(run)))
         if state == "open" and head:
             args.extend(("--head", head))
         return read_json(*args)
@@ -48,6 +50,7 @@ def reconcile(workspace, reference):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", required=True)
+    parser.add_argument("--run", type=int, help="record cancellations in this open factory run")
     args = parser.parse_args()
     references = {}
     offset = 0
@@ -62,7 +65,7 @@ def main():
             break
         offset += 200
     with ThreadPoolExecutor(max_workers=4) as executor:
-        results = list(executor.map(lambda reference: reconcile(args.workspace, reference),
+        results = list(executor.map(lambda reference: reconcile(args.workspace, reference, args.run),
                                     references.values()))
     print(json.dumps({"checked": len(results), "canceled": [
         key for item in results for key in item.get("canceled", [])
