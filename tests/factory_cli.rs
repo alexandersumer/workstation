@@ -2015,3 +2015,54 @@ fn setting_an_hourly_robustness_cadence_prevents_a_false_overdue_alert() {
         900
     );
 }
+
+#[test]
+fn digest_readback_in_the_active_turn_marks_the_day_delivered() {
+    let factory = Factory::new();
+    let chat = "chat:local/operator";
+    let claim = factory.claim(chat);
+    let day = "2026-12-08";
+    let target = "digest:2026-12-08";
+    let prepare = [
+        "prepare",
+        &claim,
+        "dispatch",
+        "--expected",
+        "active-turn",
+        "--after",
+        target,
+        "--intent",
+        "Deliver the dated digest",
+    ];
+    factory.fail(&prepare, "prepare a pending digest");
+    factory.db().execute(
+        "INSERT INTO digests(day,payload) VALUES (?1,?2)",
+        [day, r#"[{"action":"Confirm the authorized setting","link":"https://example.test/setting"}]"#],
+    ).unwrap();
+    let receipt = factory.run(&prepare)["receipt"].to_string();
+    let resolve = [
+        "resolve",
+        &receipt,
+        "applied",
+        "--destination-turn",
+        "active-turn",
+        "--evidence",
+        "The exact dated digest is visible in the active destination turn",
+    ];
+    assert_eq!(factory.run(&resolve)["result"], "applied");
+    assert_eq!(factory.run(&resolve)["changed"], false);
+    assert_eq!(
+        factory.run(&[
+            "digest",
+            "--delivered",
+            day,
+            "--evidence",
+            "Delivery readback"
+        ])["recorded"],
+        false
+    );
+    let next_claim = factory.claim(chat);
+    let mut repeated = prepare;
+    repeated[1] = &next_claim;
+    factory.fail(&repeated, "prepare a pending digest");
+}

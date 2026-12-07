@@ -233,7 +233,7 @@ enum Action {
         result: Resolution,
         #[arg(long)]
         evidence: String,
-        /// Provider-confirmed turn created by an applied chat dispatch.
+        /// Destination turn showing the applied chat send.
         #[arg(long)]
         destination_turn: Option<String>,
     },
@@ -917,8 +917,28 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             if rollout && !resource.starts_with("switcheroo:alta-service/stg-east/") {
                 return Err("operational write outside the scheduled ALTA staging scope".into());
             }
+            if action == Effect::Dispatch && resource.starts_with("chat:") {
+                if let Some(day) = after
+                    .as_deref()
+                    .and_then(|target| target.strip_prefix("digest:"))
+                {
+                    let pending: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM digests WHERE day=?1 AND delivered IS NULL)",
+                        [day],
+                        |row| row.get(0),
+                    )?;
+                    if !pending {
+                        return Err(
+                            "prepare a pending digest for this day before sending it".into()
+                        );
+                    }
+                }
+            }
             let handoff = if let Some(key) = &work {
                 required(key, 240)?;
+                if key.starts_with("digest:") {
+                    return Err("digest targets are reserved for informational sends".into());
+                }
                 let assignment_error =
                     "dispatch work must be open and assigned to the claimed chat";
                 if action != Effect::Dispatch || !resource.starts_with("chat:") {
@@ -997,11 +1017,29 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                 },
             )?;
             let chat_dispatch = action == "dispatch" && resource.starts_with("chat:");
+            let digest_day = if chat_dispatch {
+                target
+                    .as_deref()
+                    .and_then(|key| key.strip_prefix("digest:"))
+            } else {
+                None
+            };
+            if let Some(day) = digest_day {
+                let valid: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM digests WHERE day=?1)
+                        AND NOT EXISTS(SELECT 1 FROM work WHERE key=?2)",
+                    params![day, target],
+                    |row| row.get(0),
+                )?;
+                if !valid {
+                    return Err("receipt does not name a prepared daily digest".into());
+                }
+            }
             if let Some(turn) = &destination_turn {
                 required(turn, 500)?;
                 if !chat_dispatch
                     || result != "applied"
-                    || turn == &expected
+                    || turn == &expected && digest_day.is_none()
                     || previous == "applied" && prior.as_ref() != Some(turn)
                 {
                     return Err("destination turn must confirm the applied chat dispatch".into());
@@ -1041,6 +1079,12 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                     "UPDATE receipts SET result=?2,resolved=?3,evidence=?4,prior=coalesce(?5,prior) WHERE id=?1",
                     params![receipt, result, now, evidence, destination_turn],
                 )?;
+                if let Some(day) = digest_day.filter(|_| result == "applied") {
+                    tx.execute(
+                        "UPDATE digests SET delivered=?2,evidence=?3 WHERE day=?1 AND delivered IS NULL",
+                        params![day, now, evidence],
+                    )?;
+                }
                 if !matches!(result, "unknown" | "observing" | "reverting") {
                     tx.execute(
                         "DELETE FROM claims WHERE token=(SELECT token FROM receipts WHERE id=?1)",
