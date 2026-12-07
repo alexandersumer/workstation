@@ -37,3 +37,15 @@ These rules apply in every repository and to every agent. Repository instruction
 - Test a design against the code before adopting it. Being raised in a meeting or written in an existing plan is not a reason to keep it.
 - Keep PRs small and single-purpose. Prefer removing code to adding it, and flag any PR that adds complexity. New scope becomes a named follow-up.
 - Match the surrounding code's structure, naming, and comment density. Tests check behavior, not implementation details.
+
+## Verification
+
+Skills rely on these rules and do not restate them.
+
+- Run the narrowest check that proves the claim. Broaden only for shared contracts, persistence, auth, concurrency, or when repository policy requires it.
+- Reuse a result when nothing it covers has changed since. Do not rerun a passing check for reassurance.
+- Never say fixed, passing, or done without a result you observed. Name anything unchecked in one line.
+- Trust a write's success response. Read back only when the result is uncertain, before a retry, or when another writer can race.
+- Wait on CI, deploys, or reviews only when the requested outcome depends on them. Do independent work first, and hand the wait to a host monitor when one covers it.
+- Give each blocker one or two attempts that can produce new evidence. Then report it with its owner and next action, and move on.
+- Make reversible decisions yourself. Ask only for production changes, irreversible actions, or scope the request does not cover.

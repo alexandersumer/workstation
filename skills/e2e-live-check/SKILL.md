@@ -24,13 +24,11 @@ Use bounded help/version/status calls. For a run that mutates shared state, iden
 5. Check post-operation health or invariants when the flow leaves state behind. If this exposes an in-scope product defect and a fix is authorized, fix it and rerun the affected scenario and edge probe; otherwise report the defect with evidence.
 6. Clean up resources and processes you created, preserve useful artifacts, and report anything intentionally left running. Do not stop pre-existing user services as cleanup.
 
-Reuse evidence only for the same current diff, public boundary, runtime/resource, inputs, state, and expected observations. When liveness matters, run the cheapest current readiness/status probe. Reused full-flow evidence also needs cleanup evidence or an account of remaining state.
-
 Do not replace the changed path with mocks, fake adapters, internal helpers, test-only endpoints, bypass flags, unauthenticated shortcuts, or a test-lane run. Do not substitute local-only evidence for a contract requiring deployed behavior.
 
 ## Resolve obstacles
 
-Repair in-scope setup problems from logs, readiness, and config. Use `auth-preflight` for missing or expired access and command approval for sandbox restrictions, then resume. A timeout or unavailable client does not prove the capability is unavailable; try a supported equivalent route without changing identity or weakening the contract. Request a necessary human action when discovered and continue independent work while waiting. Stop only the affected path when no safe useful next action remains; keep its failed or unverified status and finish the remaining authorized work.
+Repair in-scope setup problems from logs, readiness, and config. Use `auth-preflight` for missing or expired access and command approval for sandbox restrictions, then resume. A timeout or unavailable client does not prove the capability is unavailable; try one supported equivalent route without changing identity or weakening the contract. Request a necessary human action as soon as you find it and continue independent work. When an obstacle survives two attempts that produce new evidence, mark that path unverified and finish the rest.
 
 ## Finish
 

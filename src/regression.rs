@@ -33,14 +33,7 @@ pub(crate) fn run_regression_tests() -> Result<()> {
         ("front matter only skill", mutate_front_matter_only_skill),
         ("thin skill body", mutate_thin_skill_body),
         ("placeholder skill body", mutate_placeholder_skill_body),
-        (
-            "verbose proof policy guidance",
-            mutate_verbose_proof_policy_guidance,
-        ),
-        (
-            "narrow proof policy guidance",
-            mutate_narrow_proof_policy_guidance,
-        ),
+        ("duplicated proof policy", mutate_duplicated_proof_policy),
     ];
     for (name, mutate) in mutations {
         assert_mutation_fails(name, *mutate)?;
@@ -2018,20 +2011,12 @@ fn mutate_placeholder_skill_body(config_root: &Path) -> Result<&'static str> {
     Ok("not a placeholder")
 }
 
-fn mutate_verbose_proof_policy_guidance(config_root: &Path) -> Result<&'static str> {
+fn mutate_duplicated_proof_policy(config_root: &Path) -> Result<&'static str> {
     replace_first_skill_body(
         config_root,
-        "## Validation reuse and check scope\n\nBefore running a slow, broad, external, stateful, or CI-equivalent command, check whether this conversation already contains usable proof.\n\nRead the relevant files before editing. Make the smallest correct change that matches existing naming, layering, error handling, tests, and comment density. If the request remains ambiguous after reading context, ask one focused question and stop instead of guessing.\n",
+        "## Proof policy\n\nReuse proof only when it is visible and current. Otherwise run the narrowest check that proves the change.\n\nRead the relevant files before editing. Make the smallest correct change that matches existing naming, layering, error handling, tests, and comment density. If the request remains ambiguous after reading context, ask one focused question and stop instead of guessing.\n",
     )?;
-    Ok("stale or too narrow")
-}
-
-fn mutate_narrow_proof_policy_guidance(config_root: &Path) -> Result<&'static str> {
-    replace_first_skill_body(
-        config_root,
-        "## Proof policy\n\nReuse proof only when it is visible, same-scope, after the last relevant edit, and not invalidated by touched files, config, dependencies, fixtures, generated output, runtime state, or environment. Otherwise run the narrowest check that proves the claim or behavior; broaden only for blast radius or policy. Final reports must separate reused proof, new commands, and checks not run.\n\nRead the relevant files before editing. Make the smallest correct change that matches existing naming, layering, error handling, tests, and comment density. If the request remains ambiguous after reading context, ask one focused question and stop instead of guessing.\n",
-    )?;
-    Ok("stale or too narrow")
+    Ok("shared verification rule")
 }
 
 fn replace_first_skill_body(config_root: &Path, body: &str) -> Result<()> {
