@@ -4726,6 +4726,43 @@ fn inventory_is_incomplete_when_an_orphan_cannot_be_measured() {
 }
 
 #[test]
+fn inventory_excludes_a_bare_repository_and_still_lists_everything_else() {
+    let f = Fixture::new();
+    let bare = f.temp.path().canonicalize().unwrap().join("bare.git");
+    git(
+        f.temp.path(),
+        &[
+            "clone",
+            "--bare",
+            f.repo.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+    let linked = f.temp.path().join("bare-linked");
+    git(
+        &bare,
+        &["worktree", "add", "--detach", linked.to_str().unwrap()],
+    );
+    let out = env(&mut Command::new(BIN))
+        .args(["git", "worktree", "inventory", "--json"])
+        .arg(f.temp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["status"], "completed", "{}", text(&out));
+    assert_eq!(result["excluded"].as_array().unwrap().len(), 1);
+    assert_eq!(result["excluded"][0]["common"], bare.to_str().unwrap());
+    assert!(result["excluded"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("bare repository"));
+    assert_eq!(result["failed"].as_array().unwrap().len(), 0);
+    assert_eq!(result["results"].as_array().unwrap().len(), 1);
+    assert_eq!(result["primary_inventory"][0]["state"]["branch"], "main");
+}
+
+#[test]
 fn workspace_scope_inventory_uses_same_selection_and_reports_storage() {
     let f = Fixture::new();
     let config = f.temp.path().join("workspace.json");

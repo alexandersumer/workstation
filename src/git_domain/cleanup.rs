@@ -139,11 +139,16 @@ struct Selection {
     candidates: Vec<Candidate>,
     protected: BTreeSet<PathBuf>,
     skipped: discover::Skipped,
+    // Repositories with no primary checkout to inspect, such as bare repositories.
+    excluded: BTreeMap<PathBuf, String>,
+    // Repositories whose probe failed; only collected when `tolerate_failures`.
+    failed: BTreeMap<PathBuf, String>,
 }
 fn select(
     paths: &[PathBuf],
     scope: &crate::workspace::Resolved,
     allow_orphans: bool,
+    tolerate_failures: bool,
 ) -> Result<Selection, String> {
     let mut progress = presentation::Discovery::new("worktrees")?;
     let mut containers = Vec::new();
@@ -220,15 +225,46 @@ fn select(
     )?;
     let mut candidates = Vec::new();
     let mut protected = BTreeSet::new();
+    let mut excluded = BTreeMap::new();
+    let mut failed = BTreeMap::new();
     for (common, probe) in repos {
         progress.update()?;
-        let registrations = list(&probe)?;
+        let registrations = match list(&probe) {
+            Ok(registrations) => registrations,
+            Err(e) if tolerate_failures => {
+                failed.insert(common, e);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         let primary = registrations[0].path.clone();
+        if registrations[0].bare {
+            excluded.insert(
+                common,
+                format!(
+                    "bare repository {} has no primary checkout; its linked worktrees are not inventoried",
+                    display(&primary)
+                ),
+            );
+            continue;
+        }
         // Git's first registration is primary, but independently verify it.
-        let (repo, linked) =
-            discover::repository(&primary)?.ok_or("cannot verify primary checkout")?;
-        if linked || repo.path != primary || repo.common != common {
-            return Err("unverifiable primary checkout ownership".into());
+        let verified = match discover::repository(&primary) {
+            Ok(Some((repo, linked)))
+                if !linked && repo.path == primary && repo.common == common =>
+            {
+                Ok(())
+            }
+            Ok(Some(_)) => Err("unverifiable primary checkout ownership".to_owned()),
+            Ok(None) => Err("cannot verify primary checkout".to_owned()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = verified {
+            if !tolerate_failures {
+                return Err(e);
+            }
+            failed.insert(common, e);
+            continue;
         }
         protected.insert(primary.clone());
         for registration in registrations.into_iter().skip(1) {
@@ -262,6 +298,8 @@ fn select(
         candidates,
         protected,
         skipped,
+        excluded,
+        failed,
     })
 }
 fn config_value(value: &[u8]) -> Result<Vec<u8>, String> {
@@ -1662,7 +1700,7 @@ fn run_inner(args: &Args, json: bool) -> Result<u8, String> {
                 .ok_or("age cutoff precedes supported clock range")
         })
         .transpose()?;
-    let mut selected = select(&scope.roots, &scope, args.remove_orphans)?;
+    let mut selected = select(&scope.roots, &scope, args.remove_orphans, args.inventory)?;
     let mut unselected = Vec::new();
     selected.candidates.retain(|c| {
         let keep = cutoff.is_none_or(|cutoff| c.age.older(cutoff));
@@ -2472,7 +2510,15 @@ fn inventory(
             .any(|r| r["state"]["complete"] != true || r["storage"]["complete"] == false);
     let orphans=selected.skipped.iter().map(|(path,reason)|serde_json::json!({"path":path.to_string_lossy(),"path_bytes":presentation::path_bytes(path),"age":crate::workspace::Age::read(path).evidence(),"orphan":true,"protection_reason":reason,"local_changes":"unknown_missing_registration","commit_recovery":"unavailable_missing_registration","storage":if args.storage {Some(crate::storage::measure(path))}else{None}})).collect::<Vec<_>>();
     let incomplete = incomplete || orphans.iter().any(|r| r["storage"]["complete"] == false);
-    let result = serde_json::json!({"schema_version":1,"operation":"git.worktree.inventory","status":if incomplete {"incomplete"}else{"completed"},"selection":scope.evidence(),"results":results,"primary_checkouts":presentation::paths(&selected.protected),"primary_inventory":primary_inventory,"orphans":orphans,"not_selected":unselected});
+    let entries = |map: &BTreeMap<PathBuf, String>| {
+        map.iter()
+            .map(|(common, reason)| serde_json::json!({"common":common.to_string_lossy(),"common_bytes":presentation::path_bytes(common),"reason":reason}))
+            .collect::<Vec<_>>()
+    };
+    let excluded = entries(&selected.excluded);
+    let failed = entries(&selected.failed);
+    let incomplete = incomplete || !failed.is_empty();
+    let result = serde_json::json!({"schema_version":1,"operation":"git.worktree.inventory","status":if incomplete {"incomplete"}else{"completed"},"selection":scope.evidence(),"results":results,"primary_checkouts":presentation::paths(&selected.protected),"primary_inventory":primary_inventory,"orphans":orphans,"excluded":excluded,"failed":failed,"not_selected":unselected});
     if json {
         if presentation::json(&result) != 0 {
             return Ok(1);
