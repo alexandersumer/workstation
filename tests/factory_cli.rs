@@ -1976,3 +1976,42 @@ fn observed_pr_head_and_terminal_state_only_cancel_obsolete_asks() {
         acceptance
     );
 }
+
+#[test]
+fn setting_an_hourly_robustness_cadence_prevents_a_false_overdue_alert() {
+    let factory = Factory::new();
+    let run = factory.start("robustness");
+    factory.run(&[
+        "finish",
+        &run,
+        "complete",
+        "--advanced",
+        "0",
+        "--scanned",
+        "0",
+        "--eligible",
+        "0",
+    ]);
+    factory
+        .db()
+        .execute(
+            "UPDATE runs SET started=unixepoch()-2400,ended=unixepoch()-2400",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        lane(&factory.run(&["status"]), "robustness")["state"],
+        "overdue"
+    );
+    assert_eq!(
+        factory.run(&["watchdog", "cadence", "robustness", "3600"])["cadence_seconds"],
+        3600
+    );
+    let status = factory.run(&["watchdog", "tick"]);
+    assert_eq!(lane(&status, "robustness")["state"], "healthy");
+    assert_eq!(lane(&status, "resume")["cadence_seconds"], 1800);
+    assert_eq!(
+        Factory::new().run(&["watchdog", "cadence", "robustness"])["cadence_seconds"],
+        900
+    );
+}

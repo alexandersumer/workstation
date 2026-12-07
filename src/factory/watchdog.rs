@@ -1,6 +1,6 @@
 //! An opt-in LaunchAgent can observe factory coverage while Codex is stopped.
 
-use super::{open, status, Result};
+use super::{name, open, status, Lane, Result, LANES};
 use clap::{Subcommand, ValueEnum};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
@@ -21,6 +21,12 @@ pub(super) enum Action {
     Tick {
         #[arg(long)]
         notify: bool,
+    },
+    /// Show or change this workspace's expected interval for a factory lane.
+    Cadence {
+        lane: Lane,
+        #[arg(value_parser = clap::value_parser!(i64).range(60..=86400))]
+        seconds: Option<i64>,
     },
     /// Show or change this workspace's desktop notification setting.
     Notifications {
@@ -121,6 +127,23 @@ pub(super) fn run(workspace: &Path, command: Action, now: i64) -> Result<Value> 
     let workspace = workspace.canonicalize()?;
     match command {
         Action::Tick { notify } => tick(&workspace, notify, now, send_notification),
+        Action::Cadence { lane, seconds } => {
+            let conn = open(&workspace, now)?;
+            let lane = name(lane);
+            if let Some(seconds) = seconds {
+                conn.execute(
+                    "INSERT INTO watchdog VALUES(?1,?2)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [&format!("cadence:{lane}"), &seconds.to_string()],
+                )?;
+            }
+            let default = LANES
+                .iter()
+                .find(|(candidate, _)| name(*candidate) == lane)
+                .map(|(_, cadence)| *cadence)
+                .expect("known factory lane");
+            Ok(json!({"lane":lane,"cadence_seconds":cadence(&conn, &lane, default)?}))
+        }
         Action::Notifications { setting } => {
             let conn = open(&workspace, now)?;
             if let Some(setting) = setting {
@@ -142,6 +165,20 @@ pub(super) fn run(workspace: &Path, command: Action, now: i64) -> Result<Value> 
         }
         Action::Install { apply: true } => install(&workspace),
     }
+}
+
+pub(super) fn cadence(conn: &Connection, lane: &str, default: i64) -> Result<i64> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM watchdog WHERE key=?1",
+            [format!("cadence:{lane}")],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(value
+        .map(|value| value.parse())
+        .transpose()?
+        .unwrap_or(default))
 }
 
 fn notifications_enabled(conn: &Connection) -> Result<bool> {
