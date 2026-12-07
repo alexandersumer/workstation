@@ -1551,9 +1551,10 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
     let installed = tx.query_row("SELECT at FROM installed", [], |r| r.get::<_, i64>(0))?;
     let mut lanes = Vec::with_capacity(LANES.len());
     let mut alerts = Vec::new();
-    for (lane, cadence) in LANES {
+    for (lane, default_cadence) in LANES {
         let optional = matches!(lane, Lane::Intake | Lane::Robustness);
         let lane = name(lane);
+        let cadence = watchdog::cadence(tx, &lane, default_cadence)?;
         let (started, ended, latest, detail, scanned, eligible, advanced) = tx
             .query_row(
                 "SELECT started,ended,outcome,detail,scanned,eligible,advanced FROM runs WHERE lane=?1
