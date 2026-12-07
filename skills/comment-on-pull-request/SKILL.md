@@ -63,7 +63,7 @@ if code changed. Prefer verified inline locations using the provider's commit,
 path, line, and side semantics; use a general comment when no inline location fits.
 Post only the selected comments. Other PR actions need their own authorization.
 
-Read back the text, author, and location. Check an uncertain write before retrying
-to avoid duplicates. Finish with links to verified comments and any exact blocker.
+A successful post response is the result. Check an uncertain write before retrying
+to avoid duplicates. Finish with links to the posted comments and any exact blocker.
 For drafts, return the comments with their intended locations. Report partial
 success accurately.

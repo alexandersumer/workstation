@@ -13,20 +13,15 @@ Non-default branches are normal publish sources. Never end with "PR not created"
 
 ## Workflow
 
-1. Before any write, inspect the repo, current branch, `HEAD`, `git remote get-url --push --all origin`, status, and the staged, unstaged, and relevant untracked changes.
-2. `origin` must have exactly one verified push URL, since Git pushes to every configured push URL. Resolve missing or conflicting target information from task context and Git configuration before asking.
-3. Resolve the PR destination branch local-first:
-   - Use `refs/remotes/origin/HEAD` only when it resolves to an existing local `refs/remotes/origin/<branch>`.
-   - Otherwise use local `origin/main` or `origin/master` only when exactly one exists.
-   - Missing refs, a dangling or stale `origin/HEAD`, or both `main` and `master` without a valid `origin/HEAD` are ambiguous. Only then run live remote discovery; if it still finds no single destination, stop before PR creation and report the exact blocker instead of guessing.
-4. Determine the PR provider from the sole push URL. If fetch and push URLs point at incompatible providers or repositories so the review target is unsafe to identify, stop before PR creation and report it.
-5. The effective changes are the branch diff (commits on `HEAD` not in the destination, including local commits on the default branch before a publish branch exists) plus the working-tree diff. If both are empty, stop.
-6. Publish the coherent changes the user requested. When unrelated work is present, isolate the intended changes on a suitable branch or worktree and preserve the rest. Ask only when the intended scope cannot be determined.
-7. Write the PR title and body with `branch-description` from the combined effective changes, and keep them only after its `check_pr_description.py` check passes. The commit subject is that title without repository `[tag]` prefixes. Put any active hold (see Merge holds) in the initial checked `**Merge hold:**` section. Freeze this title/body pair for every provider path below.
-8. If HEAD is detached or on the destination/default branch, create a focused source branch at the current commit before committing, keeping existing commits and working-tree changes; pick an unused name without asking. Reuse a suitable existing branch or worktree when continuing its work. Never push directly to the destination branch.
-9. Stage intended working-tree changes, excluding unrelated files, and commit with the chosen subject. If there is nothing to commit but a branch diff exists, skip the commit.
-10. Push the source branch to `origin`, setting upstream if needed, then always create or report a ready-for-review PR to the resolved destination using the PR flow below.
-11. After the PR exists, drive CI and review comments. If the host reports that it is monitoring this exact PR's CI and comments, hand off to it and finish. Otherwise run `clear-merge-blockers` on the PR until CI is green on the latest SHA and nothing actionable remains, or an exact blocker remains.
+1. Inspect the current branch, `HEAD`, status, and `git remote get-url --push --all origin`. `origin` needs exactly one push URL, since Git pushes to all of them; it also identifies the provider. If fetch and push URLs name different repositories, stop before PR creation and report it.
+2. The destination is the branch `origin/HEAD` points to, else the sole existing `origin/main` or `origin/master`. Only when those are missing or ambiguous, run `git remote set-head origin --auto`; if that still finds no single branch, stop before PR creation and report it.
+3. The effective changes are the branch diff (commits on `HEAD` not in the destination, including local commits on the default branch before a publish branch exists) plus the working-tree diff. If both are empty, stop.
+4. Publish the coherent changes the user requested. When unrelated work is present, isolate the intended changes on a suitable branch or worktree and preserve the rest. Ask only when the intended scope cannot be determined.
+5. Write the PR title and body with `branch-description` from the combined effective changes, and keep them only after its `check_pr_description.py` check passes. The commit subject is that title without repository `[tag]` prefixes. Put any active hold (see Merge holds) in the initial checked `**Merge hold:**` section. Freeze this title/body pair for every provider path below.
+6. If HEAD is detached or on the destination/default branch, create a focused source branch at the current commit before committing, keeping existing commits and working-tree changes; pick an unused name without asking. Reuse a suitable existing branch or worktree when continuing its work. Never push directly to the destination branch.
+7. Stage intended working-tree changes, excluding unrelated files, and commit with the chosen subject. If there is nothing to commit but a branch diff exists, skip the commit.
+8. Push the source branch to `origin`, setting upstream if needed, then always create or report a ready-for-review PR to the resolved destination using the PR flow below.
+9. After the PR exists, drive CI and review comments. If the host reports that it is monitoring this exact PR's CI and comments, hand off to it and finish. Otherwise run `clear-merge-blockers` on the PR until CI is green on the latest SHA and nothing actionable remains, or an exact blocker remains.
 
 Before committing, run the repository-required checks and the targeted checks for the change.
 

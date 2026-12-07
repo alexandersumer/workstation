@@ -142,7 +142,6 @@ fn test_one_clear_sentence_skill_rewrites_recent_context() -> Result<()> {
         "drop file inventories, examples, subtask lists, and incidental evidence",
         "Do not acknowledge, confirm, promise future behavior",
         "Use when the user explicitly asks for one sentence",
-        "plain-edit for style cleanup that preserves the source structure",
         "Got it",
         "I will use that style",
     ] {
@@ -265,7 +264,6 @@ fn test_delivery_skills_keep_working_until_done() -> Result<()> {
                 "watch that SHA to a terminal result",
             ],
         ),
-        ("fix-failures", &["wait for it inside the turn"]),
         (
             "drive-to-completion",
             &[
@@ -298,86 +296,59 @@ fn test_deep_review_skills_require_portable_managed_reviewer_contract() -> Resul
     let config_root = config_root_from_exe()?;
     let skills_root = config_root.join("skills");
 
-    for skill_name in ["design-review-deep", "review-deep"] {
-        let skill_path = skills_root.join(skill_name).join("SKILL.md");
-        let text = fs::read_to_string(&skill_path).map_err(|err| {
-            format!(
-                "{}: cannot read portable deep-review skill: {err}",
+    let skill_path = skills_root.join("review-deep").join("SKILL.md");
+    let text = fs::read_to_string(&skill_path).map_err(|err| {
+        format!(
+            "{}: cannot read portable deep-review skill: {err}",
+            skill_path.display()
+        )
+    })?;
+
+    for expected in [
+        "native managed subagent mechanism",
+        "separate fresh contexts",
+        "collect a terminal result from each",
+        "one separately prompted context per role",
+        "explicitly constructed evidence packet",
+        "do not pass inherited session context, prior Reviewer output, or conclusions from this session",
+        "Run roles concurrently when the harness safely supports it.",
+        "Otherwise run them sequentially or in bounded waves as separate fresh contexts",
+        "limited concurrency changes latency, not the review contract",
+        "Collect every initial result before validating output or candidates.",
+        "detached or scheduled execution",
+        "recursive validation delegation",
+        "After collecting all initial results, retry only invalid roles once",
+        "smaller evidence packet and a new fresh context",
+        "Run multiple retries concurrently when safely supported; otherwise run them separately.",
+        "Do not rerun valid roles.",
+        "If any retried role is still invalid, validate the usable results",
+        "Review inconclusive",
+        "Reviewer output is candidate evidence, not authority",
+        "surrounding unchanged code",
+        "{CODE_CONTEXT}",
+        "No existing implementation; review as a standalone design",
+    ] {
+        if !text.contains(expected) {
+            return Err(format!(
+                "{}: deep-review skills must state the portable managed-reviewer contract; missing {expected:?}",
                 skill_path.display()
-            )
-        })?;
-
-        for expected in [
-            "native managed subagent mechanism",
-            "separate fresh contexts",
-            "collect a terminal result from each",
-            "one separately prompted context per role",
-            "explicitly constructed evidence packet",
-            "do not pass inherited session context, prior Reviewer output, or conclusions from this session",
-            "Run roles concurrently when the harness safely supports it.",
-            "Otherwise run them sequentially or in bounded waves as separate fresh contexts",
-            "limited concurrency changes latency, not the review contract",
-            "Collect every initial result before validating output or candidates.",
-            "detached or scheduled execution",
-            "recursive validation delegation",
-            "After collecting all initial results, retry only invalid roles once",
-            "smaller evidence packet and a new fresh context",
-            "Run multiple retries concurrently when safely supported; otherwise run them separately.",
-            "Do not rerun valid roles.",
-            "If any retried role is still invalid, validate the usable results",
-            "Review inconclusive",
-            "Reviewer output is candidate evidence, not authority",
-        ] {
-            if !text.contains(expected) {
-                return Err(format!(
-                    "{}: deep-review skills must state the portable managed-reviewer contract; missing {expected:?}",
-                    skill_path.display()
-                ));
-            }
-        }
-
-        for forbidden in [
-            "multi_tool_use.parallel",
-            "functions.invoke_agent",
-            "background=false",
-            "`spawn_agent`",
-            "`schedule_task`",
-            "Axiom",
-        ] {
-            if text.contains(forbidden) {
-                return Err(format!(
-                    "{}: deep-review skills must not encode a harness-specific reviewer API; found {forbidden:?}",
-                    skill_path.display()
-                ));
-            }
+            ));
         }
     }
 
-    let skill_specific_contracts: &[(&str, &[&str])] = &[
-        (
-            "review-deep",
-            &["surrounding unchanged code", "{CODE_CONTEXT}"],
-        ),
-        (
-            "design-review-deep",
-            &["No existing implementation; review as a standalone design"],
-        ),
-    ];
-    for (skill_name, expected_fragments) in skill_specific_contracts {
-        let skill_path = skills_root.join(skill_name).join("SKILL.md");
-        let text = fs::read_to_string(&skill_path).map_err(|err| {
-            format!(
-                "{}: cannot read skill-specific deep-review contract: {err}",
+    for forbidden in [
+        "multi_tool_use.parallel",
+        "functions.invoke_agent",
+        "background=false",
+        "`spawn_agent`",
+        "`schedule_task`",
+        "Axiom",
+    ] {
+        if text.contains(forbidden) {
+            return Err(format!(
+                "{}: deep-review skills must not encode a harness-specific reviewer API; found {forbidden:?}",
                 skill_path.display()
-            )
-        })?;
-        for expected in *expected_fragments {
-            if !text.contains(expected) {
-                return Err(format!(
-                    "{}: deep-review skill lost scoped evidence support; missing {expected:?}",
-                    skill_path.display()
-                ));
-            }
+            ));
         }
     }
 
@@ -388,7 +359,11 @@ fn test_deep_review_skills_require_portable_managed_reviewer_contract() -> Resul
 /// to a skill that no longer exists.
 const REMOVED_SKILL_NAMES: &[&str] = &[
     "address-comments",
+    "design-review-deep",
+    "design-review-solo",
+    "fix-failures",
     "grill-me",
+    "plain-edit",
     "prove-check",
     "study-code",
     "understand-system",
