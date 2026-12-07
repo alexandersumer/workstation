@@ -2435,6 +2435,22 @@ pub(crate) fn inventory_run(args: InventoryArgs, json: bool) -> u8 {
     )
 }
 
+// A repository without commits has a branch but no HEAD commit: report `head: null`.
+fn head_and_branch(path: &Path) -> Result<(Option<String>, String), String> {
+    let text = |args: &[&str]| -> Result<String, String> {
+        String::from_utf8(git::probe(path, args)?)
+            .map(|s| s.trim().to_owned())
+            .map_err(|_| "non-UTF-8 reference".into())
+    };
+    match text(&["rev-parse", "--verify", "HEAD"]) {
+        Ok(head) => Ok((Some(head), text(&["rev-parse", "--abbrev-ref", "HEAD"])?)),
+        Err(e) => match text(&["symbolic-ref", "--short", "-q", "HEAD"]) {
+            Ok(branch) => Ok((None, branch)),
+            Err(_) => Err(e),
+        },
+    }
+}
+
 fn inventory(
     args: &Args,
     selected: &Selection,
@@ -2446,15 +2462,7 @@ fn inventory(
     for c in &selected.candidates {
         let path = &c.registration.path;
         let probe = || -> Result<serde_json::Value, String> {
-            let head = String::from_utf8(git::probe(path, &["rev-parse", "--verify", "HEAD"])?)
-                .map_err(|_| "non-UTF-8 HEAD")?
-                .trim()
-                .to_owned();
-            let branch =
-                String::from_utf8(git::probe(path, &["rev-parse", "--abbrev-ref", "HEAD"])?)
-                    .map_err(|_| "non-UTF-8 branch")?
-                    .trim()
-                    .to_owned();
+            let (head, branch) = head_and_branch(path)?;
             let status = git::probe(
                 path,
                 &[
@@ -2495,9 +2503,7 @@ fn inventory(
         let inspect = (|| -> Result<serde_json::Value,String> {
             let status=git::probe(p,&["--no-optional-locks","status","--porcelain=v1","-z","--untracked-files=all","--ignored=matching"])?;
             let flags=git::probe(p,&["ls-files","-v","-z"])?;
-            let text=|args:&[&str]| -> Result<String,String> {String::from_utf8(git::probe(p,args)?).map(|s|s.trim_end_matches('\n').to_owned()).map_err(|_|"non-UTF-8 reference".into())};
-            let head=text(&["rev-parse","--verify","HEAD"])?;
-            let branch=text(&["rev-parse","--abbrev-ref","HEAD"])?;
+            let (head, branch) = head_and_branch(p)?;
             let common=git::path_output(&git::probe(p,&["rev-parse","--path-format=absolute","--git-common-dir"])?);
             Ok(serde_json::json!({"head":head,"branch":branch,"common":common.to_string_lossy(),"common_bytes":presentation::path_bytes(&common),"local_data":local_data(&status,&flags),"operation_state":operation_state(&common,&common,false).err(),"complete":true}))
         })();

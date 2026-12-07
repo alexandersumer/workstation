@@ -4763,6 +4763,22 @@ fn inventory_excludes_a_bare_repository_and_still_lists_everything_else() {
 }
 
 #[test]
+fn inventory_lists_a_repository_without_commits_as_complete() {
+    let f = Fixture::new();
+    let empty = f.temp.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    git(&empty, &["init", "-b", "main"]);
+    let out = env(&mut Command::new(BIN))
+        .args(["git", "worktree", "inventory", "--json"])
+        .arg(f.temp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["status"], "completed", "{}", text(&out));
+}
+
+#[test]
 fn workspace_scope_inventory_uses_same_selection_and_reports_storage() {
     let f = Fixture::new();
     let config = f.temp.path().join("workspace.json");
