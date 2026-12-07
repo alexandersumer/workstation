@@ -21,6 +21,24 @@ pub(super) enum Profile {
     Switcheroo,
 }
 
+pub(super) const RECOVERY_GUIDE: &str =
+    "https://github.com/alexandersumer/workstation/blob/main/docs/software-factory.md#recover-factory-access";
+
+pub(super) fn profile(key: &str) -> Option<&str> {
+    let profile = key.strip_prefix("access:")?;
+    Profile::from_str(profile, false).ok()?;
+    Some(profile)
+}
+
+pub(super) fn recovery_action(profile: &str, action: &str) -> String {
+    match action.strip_prefix("Rerun without --check/--non-interactive and ") {
+        Some(instruction) => {
+            format!("Run workctl auth preflight --profile {profile} and {instruction}")
+        }
+        None => action.to_owned(),
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub(super) enum Action {
     /// Record a credential failure or a provider-confirmed missing grant.
@@ -103,10 +121,9 @@ fn retry(conn: &Connection) -> Result<Value> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut results = Vec::new();
     for (key, capability, updated) in records {
-        let profile = key.strip_prefix("access:").ok_or("invalid access record")?;
-        if Profile::from_str(profile, false).is_err() {
+        let Some(profile) = profile(&key) else {
             continue;
-        }
+        };
         let output = Command::new(std::env::current_exe()?)
             .args([
                 "--json",
@@ -128,7 +145,8 @@ fn retry(conn: &Connection) -> Result<Value> {
             .into_iter()
             .flatten()
             .find(|target| target["status"] == "blocked")
-            .and_then(|target| target["action"].as_str());
+            .and_then(|target| target["action"].as_str())
+            .map(|action| recovery_action(profile, action));
         let recovered = output.status.success() && result.is_object();
         if capability == "access:credential" {
             if recovered {
@@ -138,7 +156,7 @@ fn retry(conn: &Connection) -> Result<Value> {
                      WHERE key=?1 AND updated=?2 AND state IN ('waiting','blocked')",
                     params![key, updated, now()],
                 )?;
-            } else if let Some(action) = human_action {
+            } else if let Some(action) = human_action.as_deref() {
                 conn.execute(
                     "UPDATE work SET owner='alexander',next_action=?3,updated=?4
                      WHERE key=?1 AND updated=?2 AND state IN ('waiting','blocked')",

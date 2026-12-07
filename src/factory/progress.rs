@@ -1,6 +1,6 @@
 //! Action accounting, gate deadlines, and shared builder reservations.
 
-use super::{claim, is_git_hash, name, pr_resource, required, Result};
+use super::{access, claim, is_git_hash, name, pr_resource, required, Result};
 use clap::{Args, ValueEnum};
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{json, Value};
@@ -438,12 +438,19 @@ pub(super) fn digest(
     let mut decisions = Vec::new();
     for row in rows {
         let (key, action, evidence, chat, owner, criterion) = row?;
-        let action = if owner == "alexander" {
+        let access_profile = (owner == "alexander")
+            .then(|| access::profile(&key))
+            .flatten();
+        let action = if let Some(profile) = access_profile {
+            access::recovery_action(profile, &action)
+        } else if owner == "alexander" {
             action
         } else {
             format!("Decide whether to renew this criterion: {criterion}")
         };
-        if let Some(link) = link(&key, &evidence, chat.as_deref()) {
+        let decision_link = link(&key, &evidence, chat.as_deref())
+            .or_else(|| access_profile.map(|_| access::RECOVERY_GUIDE.to_owned()));
+        if let Some(link) = decision_link {
             decisions.push(json!({"key":key,"action":action.split_whitespace().collect::<Vec<_>>().join(" "),"link":link}));
         }
         if decisions.len() == 10 {
