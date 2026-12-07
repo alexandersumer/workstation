@@ -1,4 +1,4 @@
-//! Local work and side-effect receipts shared by the Codex delivery schedules.
+//! Local work and side-effect receipts shared by the scheduled factory lanes.
 
 mod access;
 mod progress;
@@ -1633,7 +1633,7 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
         } else {
             installed
         };
-        let stalled = progress::stalled(tx, &lane)?;
+        let stalled = progress::stalled(tx, &lane, now)?;
         let state = if stalled {
             "stalled"
         } else if now - last_finished.unwrap_or(first_expected) >= 2 * cadence {

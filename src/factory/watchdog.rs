@@ -1,4 +1,4 @@
-//! An opt-in LaunchAgent can observe factory coverage while Codex is stopped.
+//! An opt-in LaunchAgent can observe factory coverage while the agent host is stopped.
 
 use super::{name, open, status, Lane, Result, LANES};
 use clap::{Subcommand, ValueEnum};

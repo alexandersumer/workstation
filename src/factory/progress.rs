@@ -162,7 +162,9 @@ pub(super) fn dispatch_start(
     Ok(json!({"receipt":receipt,"recorded":true}))
 }
 
-pub(super) fn stalled(tx: &Transaction<'_>, lane: &str) -> Result<bool> {
+/// A lane stalls when it reports eligible work it cannot move, or when it keeps
+/// reporting an empty queue while its own due work waits.
+pub(super) fn stalled(tx: &Transaction<'_>, lane: &str, now: i64) -> Result<bool> {
     let count: u32 = tx.query_row(
         "SELECT count(*) FROM (SELECT advanced,eligible FROM runs
          WHERE lane=?1 AND ended IS NOT NULL ORDER BY id DESC LIMIT 3)
@@ -170,7 +172,17 @@ pub(super) fn stalled(tx: &Transaction<'_>, lane: &str) -> Result<bool> {
         [lane],
         |row| row.get(0),
     )?;
-    Ok(count == 3)
+    if count == 3 {
+        return Ok(true);
+    }
+    Ok(tx.query_row(
+        "SELECT (SELECT count(*) FROM (SELECT advanced FROM runs
+                 WHERE lane=?1 AND ended IS NOT NULL ORDER BY id DESC LIMIT 6)
+                 WHERE advanced=0)=6
+            AND EXISTS (SELECT 1 FROM work WHERE owner=?1 AND state IN ('ready','active') AND due<=?2)",
+        params![lane, now],
+        |row| row.get(0),
+    )?)
 }
 
 pub(super) fn renew_gate(
@@ -361,15 +373,21 @@ fn link(key: &str, evidence: &str, original_chat: Option<&str>) -> Option<String
         })
         .find(|word| {
             word.starts_with("https://")
+                || word.starts_with("claude://")
                 || word.starts_with("codex://")
                 || word.starts_with('/') && Path::new(word).is_file()
         })
         .map(str::to_owned)
-        .or_else(|| {
-            original_chat
-                .and_then(|chat| chat.rsplit_once('/'))
-                .map(|(_, id)| format!("codex://threads/{id}"))
-        })
+        .or_else(|| original_chat.and_then(chat_link))
+}
+
+/// Claude Code desktop sessions open by session id; legacy owners are Codex threads.
+fn chat_link(chat: &str) -> Option<String> {
+    if let Some(id) = chat.strip_prefix("chat:claude/") {
+        return Some(format!("claude://claude.ai/epitaxy/{id}"));
+    }
+    chat.rsplit_once('/')
+        .map(|(_, id)| format!("codex://threads/{id}"))
 }
 
 pub(super) fn digest(
@@ -624,4 +642,30 @@ pub(super) fn reconcile_pr_asks(
         result["advanced"] = count(tx, run)?["advanced"].clone();
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decision_links_open_the_owning_claude_session_or_codex_thread() {
+        assert_eq!(
+            link("work", "No link here", Some("chat:claude/local_abc")).as_deref(),
+            Some("claude://claude.ai/epitaxy/local_abc")
+        );
+        assert_eq!(
+            link("work", "No link here", Some("chat:local/019a")).as_deref(),
+            Some("codex://threads/019a")
+        );
+        assert_eq!(
+            link(
+                "work",
+                "Asked in (claude://claude.ai/epitaxy/local_def).",
+                Some("chat:local/019a")
+            )
+            .as_deref(),
+            Some("claude://claude.ai/epitaxy/local_def")
+        );
+    }
 }

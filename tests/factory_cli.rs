@@ -1754,6 +1754,52 @@ fn three_eligible_zero_advance_runs_stall_and_a_proven_action_clears_the_alert()
 }
 
 #[test]
+fn reporting_an_empty_queue_while_owned_due_work_waits_stalls_the_lane() {
+    let factory = Factory::new();
+    record_work(
+        &factory,
+        "work",
+        "w/r",
+        "review",
+        "ready",
+        "Last fixture",
+        "1",
+    );
+    for expected in [
+        "healthy", "healthy", "healthy", "healthy", "healthy", "stalled",
+    ] {
+        let run = factory.start("review");
+        factory.run(&[
+            "finish",
+            &run,
+            "complete",
+            "--scanned",
+            "0",
+            "--eligible",
+            "0",
+            "--advanced",
+            "0",
+            "--detail",
+            "Runnable queue is empty",
+        ]);
+        assert_eq!(lane(&factory.run(&["status"]), "review")["state"], expected);
+    }
+    record_work(
+        &factory,
+        "work",
+        "w/r",
+        "review",
+        "waiting",
+        "Teammate asked",
+        "1",
+    );
+    assert_eq!(
+        lane(&factory.run(&["status"]), "review")["state"],
+        "healthy"
+    );
+}
+
+#[test]
 fn changing_a_wait_or_routing_it_preserves_the_gate_ladder_and_expiry() {
     let factory = Factory::new();
     let key = "gate";
