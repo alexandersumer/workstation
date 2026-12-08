@@ -2521,6 +2521,13 @@ fn unbound_worktrees_retire_when_merged_and_stay_when_unsafe() {
         dir
     };
     let merged = add("merged", &[]);
+    git(
+        &merged,
+        &["commit", "-q", "--allow-empty", "-m", "own work"],
+    );
+    git(&repo, &["push", "-q", "origin", "merged:main"]);
+    git(&repo, &["fetch", "-q", "origin"]);
+    add("fresh", &[]);
     let dirty = add("dirty", &[]);
     std::fs::write(dirty.join("note"), "work").unwrap();
     let ahead = add("ahead", &[]);
@@ -2555,4 +2562,5 @@ fn unbound_worktrees_retire_when_merged_and_stay_when_unsafe() {
     assert_eq!(report["kept"]["no pull-request lookup for this remote"], 1);
     assert_eq!(report["kept"]["criterion still open"], 1);
     assert_eq!(report["kept"]["detached HEAD"], 1);
+    assert_eq!(report["kept"]["no own commits"], 1);
 }

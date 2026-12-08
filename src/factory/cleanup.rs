@@ -163,6 +163,31 @@ fn contained_in(directory: &Path, revision: &str) -> Option<bool> {
     }
 }
 
+/// Whether the branch ever carried work of its own: a reflog entry past its creation,
+/// or an upstream other than the default branch.
+fn had_own_work(directory: &Path, branch: &str, default: &str) -> bool {
+    let upstream = git_text(directory, &["config", &format!("branch.{branch}.merge")]);
+    if upstream.is_some_and(|merge| {
+        let name = merge
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&merge)
+            .to_owned();
+        default.rsplit('/').next() != Some(name.as_str())
+    }) {
+        return true;
+    }
+    git_text(
+        directory,
+        &[
+            "reflog",
+            "show",
+            "--format=%gs",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .is_some_and(|log| log.lines().any(|line| !line.starts_with("branch: Created")))
+}
+
 /// `workspace/slug` of a Bitbucket origin remote.
 fn bitbucket_repository(url: &str) -> Option<String> {
     let rest = url.split_once("bitbucket.org")?.1;
@@ -194,14 +219,19 @@ impl Lookup {
             &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
         )
         .unwrap_or_else(|| "origin/main".into());
-        if contained_in(directory, &default) == Some(true) {
+        let contained = contained_in(directory, &default) == Some(true);
+        if contained && had_own_work(directory, &branch, &default) {
             return Ok(format!("branch {branch} is contained in {default}"));
         }
         let Some(repository) = git_text(directory, &["remote", "get-url", "origin"])
             .as_deref()
             .and_then(bitbucket_repository)
         else {
-            return Err("no pull-request lookup for this remote");
+            return Err(if contained {
+                "no own commits"
+            } else {
+                "no pull-request lookup for this remote"
+            });
         };
         let client = self
             .client
@@ -211,6 +241,7 @@ impl Lookup {
         let state = client.and_then(|client| client.state(&repository, &branch));
         match state {
             Err(error) => Err(self.failed(&error)),
+            Ok(BranchState::None) if contained => Err("no own commits"),
             Ok(BranchState::None) => Err("no settled pull request and not in the default branch"),
             Ok(BranchState::Open) => Err("pull request still open"),
             Ok(BranchState::Settled { id, state, head }) => match contained_in(directory, &head) {
