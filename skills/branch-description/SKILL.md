@@ -45,6 +45,8 @@ The first line is the PR title and a valid Conventional Commit subject:
 
 Use a lowercase imperative description of the branch-level change, at most 72 characters after the `: `, with no trailing period, emoji, or issue key. Use `!` only with a `BREAKING CHANGE:` footer. When repository instructions require title tags, such as a severity label, put them first as `[tag]` tokens followed by a space; nothing else goes before the subject.
 
+A ticket key never goes in the title. Tracked work carries its key in the branch name, which is how Jira links the PR, and may add a `Refs: ABC-123` footer. Untracked work carries no key and no placeholder such as `NOISSUE`.
+
 ## Body
 
 Use this shape. Only the opening paragraph is required; include each labeled section only when it adds something, in this order, at most once.
