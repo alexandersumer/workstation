@@ -1660,7 +1660,7 @@ fn a_wait_left_unchanged_for_a_day_surfaces_as_stale_work_for_one_user_owner() {
     assert!(report["alerts"]
         .as_array()
         .unwrap()
-        .contains(&json!("Open factory work is stale")));
+        .contains(&json!("Open factory work is stale: gated, parked")));
 }
 
 #[test]
@@ -2329,4 +2329,145 @@ fn digest_readback_in_the_active_turn_marks_the_day_delivered() {
     let mut repeated = prepare;
     repeated[1] = &next_claim;
     factory.fail(&repeated, "prepare a pending digest");
+}
+
+#[test]
+fn status_alerts_name_the_affected_items_capped_with_a_count() {
+    let factory = Factory::new();
+    for n in 0..12 {
+        record_work(
+            &factory,
+            &format!("stale-{n:02}"),
+            "w/r",
+            "chat:local/1",
+            "waiting",
+            "Link",
+            "1",
+        );
+    }
+    factory
+        .db()
+        .execute("UPDATE work SET updated=unixepoch()-90000", [])
+        .unwrap();
+    let alerts = factory.run(&["status"])["alerts"].clone();
+    let stale = alerts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|a| {
+            a.as_str()
+                .filter(|a| a.starts_with("Open factory work is stale"))
+        })
+        .unwrap()
+        .to_owned();
+    assert!(
+        stale.contains("stale-00") && stale.contains("stale-09"),
+        "{stale}"
+    );
+    assert!(!stale.contains("stale-10"), "{stale}");
+    assert!(stale.ends_with("(+2 more, 12 total)"), "{stale}");
+
+    factory
+        .db()
+        .execute(
+            "INSERT INTO receipts(resource,token,action,expected,intent,prepared,deadline,result)
+             VALUES ('pr:github/o/r/1','t','merge','e','i',1,1,'pending')",
+            [],
+        )
+        .unwrap();
+    let alerts = factory.run(&["status"])["alerts"].clone();
+    assert!(alerts
+        .as_array()
+        .unwrap()
+        .contains(&json!("Factory writes need readback: receipt 1")));
+}
+
+#[test]
+fn digest_ranks_by_unblocked_work_and_retires_asks_of_any_kind_with_a_settled_criterion() {
+    let factory = Factory::new();
+    let link = "https://example.test/ask";
+    for (key, owner, state) in [
+        (
+            "pr:github/o/r/1:approval:aaaaaaaaaaaa",
+            "alexander",
+            "waiting",
+        ),
+        (
+            "pr:github/o/r/2:approval:bbbbbbbbbbbb",
+            "alexander",
+            "waiting",
+        ),
+        ("pr:github/o/r/2:runtime", "chat:local/1", "active"),
+        ("pr:github/o/r/2:deploy", "chat:local/1", "active"),
+        ("task-7", "chat:local/1", "verified"),
+        ("task-7:decision", "alexander", "waiting"),
+    ] {
+        record_work(&factory, key, "o/r", owner, state, link, "1");
+    }
+    let digest = factory.run(&["digest"]);
+    if digest["due"] == false && digest.get("decisions").is_none() {
+        return; // Before 09:00 in Sydney no digest is prepared.
+    }
+    let decisions = digest["decisions"].as_array().unwrap();
+    let keys: Vec<_> = decisions
+        .iter()
+        .map(|d| d["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "pr:github/o/r/2:approval:bbbbbbbbbbbb",
+            "pr:github/o/r/1:approval:aaaaaaaaaaaa"
+        ]
+    );
+    assert_eq!(decisions[0]["unblocks"], 2);
+    assert_eq!(decisions[1]["unblocks"], 0);
+    assert!(decisions[0]["answer"].is_null());
+    assert_eq!(digest["retired"], json!(["task-7:decision"]));
+}
+
+#[test]
+fn worktrees_retire_on_positive_evidence_not_age() {
+    let factory = Factory::new();
+    let root = factory.path().canonicalize().unwrap().join(".worktrees");
+    let make = |name: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".git"), "gitdir: elsewhere\n").unwrap();
+        dir.to_str().unwrap().to_owned()
+    };
+    let merged = make("merged");
+    let open = make("open");
+    let verified = make("verified");
+    make("unknown");
+    for (key, state) in [
+        ("pr:github/o/r/1:task:a", "active"),
+        ("pr:github/o/r/1:merge", "verified"),
+        ("pr:github/o/r/2:task:a", "active"),
+        ("plain", "verified"),
+    ] {
+        record_work(&factory, key, "o/r", "chat:local/1", state, "Link", "1");
+    }
+    for (key, path) in [
+        ("pr:github/o/r/1:task:a", &merged),
+        ("pr:github/o/r/2:task:a", &open),
+        ("plain", &verified),
+    ] {
+        factory
+            .db()
+            .execute(
+                "UPDATE work SET build_worktree=?2 WHERE key=?1",
+                [key, path],
+            )
+            .unwrap();
+    }
+    let report = factory.run(&["retire-candidates"]);
+    let paths: Vec<_> = report["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, [merged.as_str(), verified.as_str()]);
+    assert_eq!(report["kept"]["criterion still open"], 1);
 }

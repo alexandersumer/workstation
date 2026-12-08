@@ -444,8 +444,10 @@ pub(super) fn digest(
     if check {
         return Ok(json!({"day":day,"due":true,"needs_preparation":true}));
     }
+    let retired = retire_moot_asks(tx, now)?;
     let mut query = tx.prepare(
-        "SELECT key,next_action,evidence,original_chat,owner,criterion FROM factory_queue
+        "SELECT key,next_action,evidence,original_chat,owner,criterion,
+                (capability='production rollout decision' OR key LIKE '%:rollback-gate:%') FROM factory_queue
          WHERE state IN ('ready','active','waiting','blocked')
            AND (owner='alexander' OR gate_stage='decision')
          ORDER BY (capability='production rollout decision' OR key LIKE '%:rollback-gate:%') DESC,
@@ -460,11 +462,21 @@ pub(super) fn digest(
             row.get::<_, Option<String>>(3)?,
             row.get::<_, String>(4)?,
             row.get::<_, String>(5)?,
+            row.get::<_, bool>(6)?,
         ))
     })?;
+    let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut unblocks = Vec::with_capacity(rows.len());
+    for row in &rows {
+        unblocks.push(dependents(tx, &row.0)?);
+    }
+    // Rollback decisions stay first; otherwise the decision that frees the most work leads.
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by_key(|&i| (!rows[i].6, std::cmp::Reverse(unblocks[i])));
     let mut decisions = Vec::new();
-    for row in rows {
-        let (key, action, evidence, chat, owner, criterion) = row?;
+    for index in order {
+        let (key, action, evidence, chat, owner, criterion, _) = std::mem::take(&mut rows[index]);
+        let unblocks = unblocks[index];
         let access_profile = (owner == "alexander")
             .then(|| access::profile(&key))
             .flatten();
@@ -478,7 +490,8 @@ pub(super) fn digest(
         let decision_link = link(&key, &evidence, chat.as_deref())
             .or_else(|| access_profile.map(|_| access::RECOVERY_GUIDE.to_owned()));
         if let Some(link) = decision_link {
-            decisions.push(json!({"key":key,"action":action.split_whitespace().collect::<Vec<_>>().join(" "),"link":link}));
+            decisions.push(json!({"key":key,"action":action.split_whitespace().collect::<Vec<_>>().join(" "),"link":link,
+                "unblocks":unblocks,"answer":Value::Null,"answer_hint":"one word: yes, no, or defer"}));
         }
         if decisions.len() == 10 {
             break;
@@ -492,7 +505,58 @@ pub(super) fn digest(
             decisions.is_empty().then_some(now),
         ],
     )?;
-    Ok(json!({"day":day,"due":!decisions.is_empty(),"decisions":decisions}))
+    Ok(json!({"day":day,"due":!decisions.is_empty(),"decisions":decisions,"retired":retired}))
+}
+
+/// Open work this decision frees: criteria that wait on it and the other open criteria of its PR.
+fn dependents(tx: &Transaction<'_>, key: &str) -> Result<u32> {
+    let resource = key
+        .strip_prefix("pr:")
+        .map(|rest| format!("pr:{}:", rest.split(':').next().unwrap_or(rest)));
+    Ok(tx.query_row(
+        "SELECT count(*) FROM work WHERE key<>?1
+           AND state IN ('ready','active','waiting','blocked')
+           AND (repair_dependency=?1 OR (?2 IS NOT NULL AND substr(key,1,length(?2))=?2))",
+        params![key, resource],
+        |row| row.get(0),
+    )?)
+}
+
+/// Close open asks whose criterion, the nearest existing key above them, is verified or canceled.
+fn retire_moot_asks(tx: &Transaction<'_>, now: i64) -> Result<Vec<String>> {
+    let mut query = tx.prepare(&format!("SELECT key FROM work WHERE {OPEN_ASK}"))?;
+    let keys = query
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut retired = Vec::new();
+    for key in keys {
+        let mut ancestor = key.as_str();
+        while let Some((parent, _)) = ancestor.rsplit_once(':') {
+            ancestor = parent;
+            let Some((state, replacement)) = tx
+                .query_row(
+                    "SELECT state,replacement FROM work WHERE key=?1",
+                    [ancestor],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                )
+                .optional()?
+            else {
+                continue;
+            };
+            if matches!(state.as_str(), "verified" | "canceled") {
+                let reason = if replacement.is_some() {
+                    AskDisposition::Superseded
+                } else {
+                    AskDisposition::Closed
+                };
+                let evidence = format!("criterion {ancestor} is {state}");
+                reconcile_ask(tx, &key, reason, &evidence, replacement.as_deref(), now)?;
+                retired.push(key.clone());
+            }
+            break;
+        }
+    }
+    Ok(retired)
 }
 
 pub(super) fn route_gate(

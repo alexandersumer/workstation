@@ -1,6 +1,7 @@
 //! Local work and side-effect receipts shared by the scheduled factory lanes.
 
 mod access;
+mod cleanup;
 mod progress;
 pub(crate) mod watchdog;
 
@@ -237,6 +238,8 @@ enum Action {
         #[arg(long)]
         destination_turn: Option<String>,
     },
+    /// List workspace worktrees with positive retirement evidence; age is not evidence.
+    RetireCandidates,
     /// Inspect or install the independent macOS watchdog.
     Watchdog {
         #[command(subcommand)]
@@ -748,6 +751,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             evidence,
         } => progress::digest(tx, check, delivered.zip(evidence), now),
         Action::Status => status(tx, now),
+        Action::RetireCandidates => cleanup::retire_candidates(tx, workspace),
         Action::Put(work) => put(tx, work, false, now),
         Action::ObserveConflict(observation) => observe_conflict(tx, observation, now),
         Action::ObserveCi(observation) => observe_ci(tx, observation, now),
@@ -1655,6 +1659,20 @@ fn sweep_orphans(tx: &Transaction<'_>, now: i64) -> Result<usize> {
     Ok(closed)
 }
 
+const ALERT_KEYS: usize = 10;
+
+/// An alert that names its affected items, capped, with the full count.
+fn alert(message: &str, items: &[String], total: i64) -> String {
+    let shown = items.len().min(ALERT_KEYS);
+    let more = total - shown as i64;
+    let tail = if more > 0 {
+        format!(" (+{more} more, {total} total)")
+    } else {
+        String::new()
+    };
+    format!("{message}: {}{tail}", items[..shown].join(", "))
+}
+
 fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
     sweep_orphans(tx, now)?;
     let expired = progress::expire_gates(tx, now, None)?;
@@ -1752,10 +1770,22 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let stale_total: i64 = stale_owners.iter().map(|(_, n)| n).sum();
+    let stale_keys = tx
+        .prepare(
+            "SELECT key FROM factory_queue
+             WHERE state IN ('ready','active','waiting','blocked') AND ((due<=?1 AND max(updated,coalesce(renewed_at,0))<=?1) OR gate_stage IS NOT NULL)
+             ORDER BY due,key LIMIT ?2",
+        )?
+        .query_map(params![stale_since, ALERT_KEYS], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     if stale_total > 0 {
-        alerts.push("Open factory work is stale".into());
+        alerts.push(alert(
+            "Open factory work is stale",
+            &stale_keys,
+            stale_total,
+        ));
     }
-    let stale = json!({"count":stale_total,"after_seconds":STALE_AFTER,
+    let stale = json!({"count":stale_total,"after_seconds":STALE_AFTER,"keys":stale_keys,
         "by_owner":stale_owners.into_iter().map(|(o, n)| json!({"owner":o,"count":n})).collect::<Vec<_>>()});
     let mut unsettled = tx.prepare("SELECT id,resource,deadline FROM receipts WHERE result IN ('pending','unknown','observing','reverting')
          AND (deadline<=?1 OR (result<>'observing' AND prepared<=?2)) ORDER BY id LIMIT 50")?;
@@ -1763,7 +1793,16 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
         "id":r.get::<_,i64>(0)?,"resource":r.get::<_,String>(1)?,"deadline":r.get::<_,Option<i64>>(2)?
     })))?.collect::<rusqlite::Result<Vec<_>>>()?;
     if !receipts.is_empty() {
-        alerts.push("Factory writes need readback".into());
+        let ids: Vec<String> = receipts
+            .iter()
+            .take(ALERT_KEYS)
+            .map(|receipt| format!("receipt {}", receipt["id"]))
+            .collect();
+        alerts.push(alert(
+            "Factory writes need readback",
+            &ids,
+            receipts.len() as i64,
+        ));
     }
     let gates = progress::gate_summary(tx)?;
     let open_asks: u32 = tx.query_row(
