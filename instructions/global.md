@@ -24,11 +24,11 @@ These rules apply in every repository and to every agent. Repository instruction
 
 ## Naming
 
-Names are for teammates who lack your context. Apply this to session titles, subagent descriptions and Jira summaries. Worktrees and branches follow the ticket-key rule above.
+Names are for teammates who lack your context. Apply this to session titles and handles, subagent descriptions and Jira summaries. Worktrees and branches follow the ticket-key rule above.
 
-- Name the subject a teammate knows, then what changes: `Headless workflows driver`, `Agent catalog retirement driver`, `Session engine memory regression`. Say sessions or session engine when the work is about them.
-- Prefer clear over short. Avoid bare mechanisms or vague nouns such as isolation, cleanup, hygiene or fix without their subject.
-- Leave out ticket keys, shard and environment codes, repository lists and numbers.
+- Name the workstream a teammate knows, then what changes: `Headless workflows driver`, `Agent catalog retirement driver`, `Session engine memory regression`. Name the work, not its current step, and never as `subject: task`. Say sessions or session engine when the work is about them.
+- Keep titles near 30 characters so they fit the sidebar; go longer only when a shorter name would be ambiguous. Avoid bare mechanisms or vague nouns such as isolation, cleanup, hygiene or fix without their subject.
+- Leave out ticket keys, shard and environment codes, repository lists and numbers. A short handle is the title in kebab case, such as `headless-workflows-driver`.
 - Use current product terms only. A retired term never appears in new names.
 - A driver's title ends in `driver`. A section driver is named after its section, such as `Adoption driver`. Each session names itself and the workers it starts.
 
