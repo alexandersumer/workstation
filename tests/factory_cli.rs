@@ -24,7 +24,26 @@ impl Factory {
             .unwrap()
     }
 
+    /// Lane waits need a dependency link; fixtures that are not about that rule get one.
     fn run(&self, args: &[&str]) -> Value {
+        let after = |flag: &str| {
+            args.iter()
+                .position(|arg| *arg == flag)
+                .and_then(|index| args.get(index + 1))
+                .copied()
+        };
+        let mut args = args.to_vec();
+        if args.first() == Some(&"put")
+            && matches!(after("--state"), Some("waiting" | "blocked"))
+            && after("--dependency").is_none()
+            && after("--owner").is_some_and(|owner| {
+                !owner.starts_with("chat:")
+                    && !["alexander", "asumer", "Alexander Sumer"].contains(&owner)
+            })
+        {
+            args.extend(["--dependency", "https://example.test/asked"]);
+        }
+        let args = args.as_slice();
         let output = self.invoke(args);
         assert!(
             output.status.success(),
@@ -1708,6 +1727,69 @@ fn a_new_single_decision_ask_counts_once_and_an_existing_ask_does_not() {
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     factory.fail(&refs, "qualifying");
     assert_eq!(factory.run(&["run-progress", &run])["advanced"], 2);
+}
+
+#[test]
+fn a_lane_wait_on_another_person_needs_a_link_showing_they_were_asked() {
+    let factory = Factory::new();
+    let put = |key: &str, owner: &str, extra: &[&str]| {
+        let mut args = vec![
+            "put",
+            key,
+            "--repo",
+            "w/r",
+            "--owner",
+            owner,
+            "--state",
+            "waiting",
+            "--source",
+            "explicit",
+            "--criterion",
+            "Verify the outcome",
+            "--next-action",
+            "Recheck the PR head",
+            "--capability",
+            "build",
+            "--evidence",
+            "Waiting",
+            "--due",
+            "1",
+        ];
+        args.extend_from_slice(extra);
+        args.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+    };
+    let invoke = |args: Vec<String>| {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        factory.invoke(&refs)
+    };
+    let rejected = invoke(put("lane", "review", &[]));
+    assert!(!rejected.status.success());
+    let error = String::from_utf8_lossy(&rejected.stdout).to_string();
+    assert!(
+        error.contains("do it yourself") && error.contains("one ask to alexander"),
+        "{error}"
+    );
+    let noted = invoke(put(
+        "lane",
+        "review",
+        &["--dependency", "Jordan will read the logs"],
+    ));
+    assert!(!noted.status.success(), "text without a link is not proof");
+    let linked = invoke(put(
+        "lane",
+        "review",
+        &[
+            "--dependency",
+            "Asked in https://example.test/pr/1#comment-2",
+        ],
+    ));
+    assert!(
+        linked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked.stdout)
+    );
+    assert!(invoke(put("ask", "alexander", &[])).status.success());
+    assert!(invoke(put("chat", "chat:claude/1", &[])).status.success());
 }
 
 #[test]

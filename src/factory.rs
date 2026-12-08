@@ -1155,9 +1155,11 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
             },
         )
         .optional()?;
-    if (work.first_action.is_some() || work.dependency.is_some())
-        && !existing.as_ref().is_some_and(|row| row.4)
-    {
+    let repair = existing.as_ref().is_some_and(|row| row.4);
+    let lane_wait = matches!(work.state, State::Waiting | State::Blocked)
+        && work.owner != USER_OWNER
+        && !work.owner.starts_with("chat:");
+    if (work.first_action.is_some() || (work.dependency.is_some() && !lane_wait)) && !repair {
         return Err("repair progress requires an observed PR repair".into());
     }
     if work.dependency.is_some() && !matches!(work.state, State::Waiting | State::Blocked) {
@@ -1166,6 +1168,15 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
     // A malformed legacy record can still be retired.
     if work.capability == "pr-task" && (work.state != State::Canceled || existing.is_none()) {
         validate_task_key(&work.key, &work.repo)?;
+    }
+    if lane_wait && !repair {
+        let linked = work.dependency.as_deref().is_some_and(|text| {
+            text.split_whitespace()
+                .any(|word| word.starts_with("https://") || word.starts_with("http://"))
+        });
+        if !linked {
+            return Err("a wait on another person needs --dependency with a link showing they were asked or committed (PR comment, Jira comment, or Slack message); otherwise do it yourself, make it one ask to alexander, or cancel".into());
+        }
     }
     if let Some((repo, original_source, original_state, _, repair)) = &existing {
         if repo != &work.repo || original_source != &source {

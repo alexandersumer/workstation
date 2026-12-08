@@ -57,7 +57,7 @@ Use `ready` for the next available action and `active` for work in progress. Whe
 
 ### Waiting on another person
 
-Back off. When a criterion waits on a teammate, a reviewer, another session, or Alexander, recheck it only when the PR head or state changed or 24 hours passed since the last check. Set its due time accordingly and do not re-verify unchanged items every pass.
+Back off. When a criterion waits on a teammate, a reviewer, another session, or Alexander, recheck it only when the PR head or state changed or 24 hours passed since the last check. Set its due time accordingly and do not re-verify unchanged items every pass; a lane skips the wait until its recheck condition changes. A lane may record a wait on another person only with `put --dependency` carrying a link (PR, Jira, or Slack message) that shows they were asked or committed; otherwise do the work, make it one ask to alexander, or cancel.
 
 ### Gate ladder
 
