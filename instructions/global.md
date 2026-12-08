@@ -20,6 +20,7 @@ These rules apply in every repository and to every agent. Repository instruction
 
 - Work is untracked by default. Create a Jira ticket or a spec only when I start a project, hand one off, or ask. Use the `project` skill for each.
 - A session that starts from a ticket key uses that key: name the worktree and branch after it, and update the ticket when the work is blocked or done. Never infer a key for other work.
+- Session titles are short, distinct, plain names for the work, such as `Catalog driver` or `TechOps hygiene section`. Keep ticket keys, repository lists, prefixes and numbers out of them, and use only current product terms, never retired ones. Drivers end in `driver`.
 - If Jira is unreachable, continue the work and say so.
 
 ## Writing
