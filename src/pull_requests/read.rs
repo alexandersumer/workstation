@@ -36,6 +36,12 @@ enum Read {
     Open {
         #[arg(value_parser = repository)]
         repository: String,
+        /// Only PRs by this author (Bitbucket account id or UUID); repeatable
+        #[arg(long, value_parser = author_filter)]
+        author: Vec<String>,
+        /// Only PRs updated at or after this ISO 8601 time
+        #[arg(long, value_parser = updated_since)]
+        updated_since: Option<String>,
     },
     /// Read a specific PR in any state or one of its evidence collections
     Show {
@@ -72,6 +78,59 @@ fn workspace(value: &str) -> Result<String, String> {
         return Err("expected a Bitbucket workspace slug".into());
     }
     Ok(value.to_ascii_lowercase())
+}
+
+/// One Bitbucket query clause for an author, matched by UUID or by account id.
+fn author_filter(value: &str) -> Result<String, String> {
+    let uuid = value.trim_matches(['{', '}']);
+    let is_uuid = uuid.len() == 36 && uuid.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit());
+    if is_uuid {
+        return Ok(format!("author.uuid=\"{{{}}}\"", uuid.to_ascii_lowercase()));
+    }
+    if value.is_empty()
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.'))
+    {
+        return Err("expected a Bitbucket account id or UUID".into());
+    }
+    Ok(format!("author.account_id=\"{value}\""))
+}
+
+fn updated_since(value: &str) -> Result<String, String> {
+    let shaped = value.len() >= 10
+        && value.as_bytes()[..4].iter().all(u8::is_ascii_digit)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'+' | b'.'));
+    if !shaped {
+        return Err("expected an ISO 8601 time such as 2026-12-01T00:00:00Z".into());
+    }
+    Ok(format!("updated_on>=\"{value}\""))
+}
+
+/// The server-side `q` filter, URL-encoded, or nothing when no filter is given.
+/// Bitbucket ignores the `state` parameter once `q` is present, so the state joins `q`.
+fn filter_query(authors: &[String], updated: Option<&str>) -> String {
+    if authors.is_empty() && updated.is_none() {
+        return String::new();
+    }
+    let mut clauses = vec!["state=\"OPEN\"".to_owned()];
+    match authors {
+        [] => {}
+        [one] => clauses.push(one.clone()),
+        many => clauses.push(format!("({})", many.join(" OR "))),
+    }
+    clauses.extend(updated.map(str::to_owned));
+    let mut encoded = String::from("&q=");
+    for byte in clauses.join(" AND ").bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 const OPEN_QUERY: &str = concat!(
@@ -166,9 +225,14 @@ fn read(options: Options) -> Result<(Value, u8), String> {
         Read::Identity => (json!({"uuid": owner, "account_id": client.account_id}), 0),
         Read::Mine { workspace } => mine(&client, owner, &workspace, max_pages),
         Read::Blockers { workspace } => blockers::read(&client, owner, &workspace, max_pages),
-        Read::Open { repository } => {
+        Read::Open {
+            repository,
+            author,
+            updated_since,
+        } => {
             let endpoint = format!("{API}/repositories/{repository}/pullrequests");
-            let query = format!("{OPEN_QUERY}&sort=-updated_on");
+            let filter = filter_query(&author, updated_since.as_deref());
+            let query = format!("{OPEN_QUERY}&sort=-updated_on{filter}");
             let mut seen = BTreeSet::new();
             collection(&client, &endpoint, &query, max_pages, |item| {
                 let key = open_pr(item, |repo| repo.eq_ignore_ascii_case(&repository), None)?;

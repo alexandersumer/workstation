@@ -2490,6 +2490,45 @@ fn factory_bitbucket_reads_preserve_scope_and_partial_coverage() {
     let all = read(&["open", "team/one"], 0);
     assert_eq!(all["status"], "complete");
     assert_eq!(all["items"][1]["id"], 2);
+    let queries = |api: &PullRequestApi| -> Vec<String> {
+        api.requests()
+            .into_iter()
+            .filter_map(|(kind, q)| (kind == "QUERY").then_some(q))
+            .collect()
+    };
+    assert!(queries(&api).is_empty(), "default open sends no q filter");
+    let filtered = read(
+        &[
+            "open",
+            "team/one",
+            "--author",
+            "5dd4f9f99fa2b00fbaa73138",
+            "--author",
+            "{BBBBBBBB-bbbb-bbbb-bbbb-bbbbbbbbbbbb}",
+            "--updated-since",
+            "2026-12-01T00:00:00Z",
+        ],
+        0,
+    );
+    assert_eq!(filtered["status"], "complete");
+    assert_eq!(filtered["items"][0]["id"], 1);
+    assert_eq!(
+        queries(&api),
+        [concat!(
+            "state=\"OPEN\" AND (author.account_id=\"5dd4f9f99fa2b00fbaa73138\" OR ",
+            "author.uuid=\"{bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb}\") ",
+            "AND updated_on>=\"2026-12-01T00:00:00Z\""
+        )]
+    );
+    let single = read(
+        &["open", "team/one", "--author", "5dd4f9f99fa2b00fbaa73138"],
+        0,
+    );
+    assert_eq!(single["status"], "complete");
+    assert_eq!(
+        queries(&api)[1],
+        "state=\"OPEN\" AND author.account_id=\"5dd4f9f99fa2b00fbaa73138\""
+    );
     let bad_page = read(&["open", "team/two"], 1);
     assert_eq!(bad_page["status"], "partial");
     assert_eq!(bad_page["items"].as_array().unwrap().len(), 1);

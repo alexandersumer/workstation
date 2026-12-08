@@ -198,10 +198,12 @@ class Api(http.server.BaseHTTPRequestHandler):
                 page_two = query.get("page") == ["2"]
                 if path == collection and not page_two and query.get("sort") != ["-updated_on"]:
                     return self.respond(400, {})
+                if "q" in query:
+                    log.write(json.dumps(["QUERY", query["q"][0]]) + "\n")
                 row = dict(id=2 if page_two else 1, state="OPEN", queued=not page_two,
                            author=me, destination={"repository": {"full_name": "team/one"}})
                 body = {"values": [row]}
-                if not page_two:
+                if not page_two and "q" not in query:
                     body["next"] = origin + path + "?state=OPEN&page=2"
                 return self.respond(200, body)
             if path == base + "team/two/pullrequests":

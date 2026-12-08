@@ -74,6 +74,8 @@ use `--` before paths that begin with a dash.
 
 Bitbucket `read` emits JSON. Use `identity`, `mine WORKSPACE` (including queued PRs), `blockers WORKSPACE`, `open WORKSPACE/REPO`, or `show WORKSPACE/REPO#ID` (including terminal PRs). For collections, a page budget or a failed later page returns exit 1 with partial results and an error. Use verified items and leave discovery checkpoints pending until coverage is complete.
 
+`open WORKSPACE/REPO` lists every open PR by default. `--author ACCOUNT_ID_OR_UUID` (repeatable) sends a server-side Bitbucket `q` filter on `author.account_id` or `author.uuid`, so a repository with more open PRs than the page budget can still be read completely per author. `--updated-since ISO8601` adds `updated_on >= ...` so a scan can take deltas. Both filters combine with the open-state filter, which moves into `q` because Bitbucket ignores the `state` parameter when `q` is present.
+
 `blockers WORKSPACE` reads each of your open PRs in the workspace (the `mine` list) and names what blocks it, so a lane does not judge from prose. Each item has `id`, `repo`, `head` (full commit hash), `branch`, `queued`, `draft`, and:
 
 - `ci`: `green`, `red`, `running` or `none`, from the newest pipeline for the head commit, with `build` and the `failed_steps` names. A completed pipeline that did not succeed is `red`.
