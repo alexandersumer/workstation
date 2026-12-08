@@ -93,6 +93,66 @@ fn lane<'a>(report: &'a Value, key: &str) -> &'a Value {
         .unwrap()
 }
 
+fn backdate_run(factory: &Factory, run: &str, seconds: i64) {
+    factory
+        .db()
+        .execute(
+            "UPDATE runs SET started=started-?2 WHERE id=?1",
+            rusqlite::params![run.parse::<i64>().unwrap(), seconds],
+        )
+        .unwrap();
+}
+
+fn run_row(factory: &Factory, run: &str) -> (Option<String>, Option<String>) {
+    factory
+        .db()
+        .query_row(
+            "SELECT outcome,detail FROM runs WHERE id=?1",
+            [run.parse::<i64>().unwrap()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_second_begin_reuses_the_open_run_within_one_cadence() {
+    let factory = Factory::new();
+    let first = factory.run(&["begin", "review"]);
+    let second = factory.run(&["begin", "review"]);
+    assert_eq!(second["run"], first["run"]);
+    assert_eq!(second["reused"], true);
+    assert!(first.get("reused").is_none());
+    let other = factory.run(&["begin", "resume"]);
+    assert_ne!(other["run"], first["run"]);
+}
+
+#[test]
+fn begin_supersedes_a_run_older_than_one_cadence() {
+    let factory = Factory::new();
+    let old = factory.start("review");
+    backdate_run(&factory, &old, 2_400);
+    let fresh = factory.run(&["begin", "review"]);
+    assert_ne!(fresh["run"].to_string(), old);
+    assert!(fresh.get("reused").is_none());
+    let (outcome, detail) = run_row(&factory, &old);
+    assert_eq!(outcome.as_deref(), Some("failed"));
+    assert_eq!(
+        detail.unwrap(),
+        format!("abandoned: superseded by run {}", fresh["run"])
+    );
+}
+
+#[test]
+fn status_closes_runs_open_longer_than_twice_the_cadence() {
+    let factory = Factory::new();
+    let orphan = factory.start("review");
+    let live = factory.start("resume");
+    backdate_run(&factory, &orphan, 3_700);
+    factory.run(&["status"]);
+    assert_eq!(run_row(&factory, &orphan).0.as_deref(), Some("failed"));
+    assert_eq!(run_row(&factory, &live).0, None);
+}
+
 #[test]
 fn starting_a_merge_run_delivers_current_policy_to_its_worker() {
     let factory = Factory::new();

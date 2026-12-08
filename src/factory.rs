@@ -601,21 +601,49 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
     match command {
         Action::Begin { lane } => {
             let merge = matches!(lane, Lane::MergeBitbucket | Lane::MergeGithub);
+            let default_cadence = LANES
+                .iter()
+                .find(|(known, _)| name(*known) == name(lane))
+                .map_or(3600, |(_, cadence)| *cadence);
             let lane = name(lane);
-            tx.execute(
-                "INSERT INTO runs(lane,started,change_cursor) VALUES (?1,?2,(SELECT coalesce(max(id),0) FROM work_changes))",
-                params![lane, now],
-            )?;
-            let id = tx.last_insert_rowid();
-            tx.execute(
-                &format!(
-                    "INSERT INTO run_open_asks(run,key) SELECT ?1,key FROM work WHERE {}",
-                    progress::OPEN_ASK
-                ),
-                [id],
-            )?;
+            let cadence = watchdog::cadence(tx, &lane, default_cadence)?;
+            sweep_orphans(tx, now)?;
+            let open: Option<(i64, i64)> = tx
+                .query_row(
+                    "SELECT id,started FROM runs WHERE lane=?1 AND ended IS NULL ORDER BY id DESC LIMIT 1",
+                    [&lane],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let reused = open.filter(|(_, started)| now - started < cadence);
+            let id = if let Some((id, _)) = reused {
+                id
+            } else {
+                tx.execute(
+                    "INSERT INTO runs(lane,started,change_cursor) VALUES (?1,?2,(SELECT coalesce(max(id),0) FROM work_changes))",
+                    params![lane, now],
+                )?;
+                let id = tx.last_insert_rowid();
+                tx.execute(
+                    "UPDATE runs SET ended=started,outcome='failed',
+                     detail='abandoned: superseded by run '||?3
+                     WHERE lane=?1 AND ended IS NULL AND id<>?2",
+                    params![lane, id, id.to_string()],
+                )?;
+                tx.execute(
+                    &format!(
+                        "INSERT INTO run_open_asks(run,key) SELECT ?1,key FROM work WHERE {}",
+                        progress::OPEN_ASK
+                    ),
+                    [id],
+                )?;
+                id
+            };
             let expired = progress::expire_gates(tx, now, Some(id))?;
             let mut run = json!({"run":id,"lane":lane,"expired":expired});
+            if reused.is_some() {
+                run["reused"] = json!(true);
+            }
             if merge {
                 let policy = GUIDE
                     .split_once("\n## Drive PRs to merge\n\n")
@@ -1611,7 +1639,24 @@ fn receipts(
     Ok(json!({"receipts":receipts}))
 }
 
+/// Close runs left open longer than twice their lane's cadence.
+fn sweep_orphans(tx: &Transaction<'_>, now: i64) -> Result<usize> {
+    let mut closed = 0;
+    for (lane, default_cadence) in LANES {
+        let lane = name(lane);
+        let cadence = watchdog::cadence(tx, &lane, default_cadence)?;
+        closed += tx.execute(
+            "UPDATE runs SET ended=started,outcome='failed',
+             detail='abandoned: open longer than twice the lane cadence'
+             WHERE lane=?1 AND ended IS NULL AND started<=?2",
+            params![lane, now - 2 * cadence],
+        )?;
+    }
+    Ok(closed)
+}
+
 fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
+    sweep_orphans(tx, now)?;
     let expired = progress::expire_gates(tx, now, None)?;
     let installed = tx.query_row("SELECT at FROM installed", [], |r| r.get::<_, i64>(0))?;
     let mut lanes = Vec::with_capacity(LANES.len());
