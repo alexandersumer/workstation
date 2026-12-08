@@ -2787,6 +2787,51 @@ impl<'a> Sweep<'a> {
             .unwrap();
     }
 
+    /// Serve a full provider record for a Bitbucket pull request `repo#id`.
+    fn serve_record(&self, pull_request: &str, record: Value) {
+        std::fs::write(
+            self.provider
+                .path()
+                .join(pull_request.replace(['/', '#'], "_")),
+            record.to_string(),
+        )
+        .unwrap();
+    }
+
+    /// Serve an open pull request written by `author`; `me` is the authenticated user.
+    fn serve_open(&self, pull_request: &str, author: &str) {
+        self.serve_record(
+            pull_request,
+            json!({"state":"OPEN","source":{"commit":{"hash":"4444444444444444"}},"author":{"uuid":author}}),
+        );
+    }
+
+    fn authenticate(&self, uuid: &str) {
+        std::fs::write(
+            self.provider.path().join("identity"),
+            json!({"uuid":uuid}).to_string(),
+        )
+        .unwrap();
+    }
+
+    /// Record an open criterion on a pull request of `ws/a`.
+    fn criterion(&self, id: u32, suffix: &str, owner: &str) -> String {
+        let key = format!("pr:bitbucket/ws/a/{id}:{suffix}");
+        record_work(self.factory, &key, "ws/a", owner, "active", "Seen", "1");
+        key
+    }
+
+    fn row(&self, key: &str) -> (String, String, Option<String>) {
+        self.factory
+            .db()
+            .query_row(
+                "SELECT state,evidence,replacement FROM work WHERE key=?1",
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+    }
+
     fn run(&self, dry_run: bool) -> Value {
         let mut command = Command::new(env!("CARGO_BIN_EXE_workctl"));
         command
@@ -2966,4 +3011,198 @@ fn a_dry_run_reports_the_retirement_without_changing_the_ledger() {
     assert_eq!(report["dry_run"], true);
     assert_eq!(report["retired"][0]["key"], "ask:revert");
     assert_eq!(sweep.state("ask:revert"), "waiting");
+}
+
+const MERGE_LANE: &str = "merge-bitbucket";
+
+#[test]
+fn a_merged_pull_request_verifies_its_merge_and_cancels_the_rest_but_keeps_live_rollout_work() {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    sweep.serve_record(
+        "ws/a#1",
+        json!({"state":"MERGED","source":{"commit":{"hash":"a".repeat(40)}},"merge_commit":{"hash":"b".repeat(40)}}),
+    );
+    let merge = sweep.criterion(1, "merge", MERGE_LANE);
+    let ci = sweep.criterion(1, "ci", MERGE_LANE);
+    let runtime = sweep.criterion(1, "runtime", "rollout");
+    let cleanup = sweep.criterion(1, "preview-cleanup", "rollout");
+
+    let report = sweep.run(false);
+
+    let (state, evidence, _) = sweep.row(&merge);
+    assert_eq!(state, "verified");
+    assert!(
+        evidence.starts_with(&format!(
+            "Merged {} from source {}.",
+            "b".repeat(40),
+            "a".repeat(40)
+        )),
+        "{evidence}"
+    );
+    let (state, evidence, _) = sweep.row(&ci);
+    assert_eq!(state, "canceled");
+    assert!(
+        evidence.starts_with("merged: ") && evidence.contains("ws/a/pull-requests/1 merged"),
+        "{evidence}"
+    );
+    assert_eq!(sweep.state(&runtime), "active");
+    assert_eq!(sweep.state(&cleanup), "active");
+    assert_eq!(report["criteria"]["settled"], 2, "{report}");
+    assert_eq!(report["criteria"]["superseded"], 0);
+    assert_eq!(report["criteria"]["kept"], 2);
+}
+
+#[test]
+fn a_closed_pull_request_cancels_every_criterion_that_is_not_live_rollout_work() {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    sweep.serve("ws/a#2", "DECLINED", "2222222222222222");
+    let merge = sweep.criterion(2, "merge", MERGE_LANE);
+    let conflict = sweep.criterion(2, "conflict", MERGE_LANE);
+    let rollout = sweep.criterion(2, "rollout:tenant-cell", "rollout");
+
+    let report = sweep.run(false);
+
+    for key in [&merge, &conflict] {
+        let (state, evidence, _) = sweep.row(key);
+        assert_eq!(state, "canceled", "{key}");
+        assert!(evidence.starts_with("closed: "), "{evidence}");
+    }
+    assert_eq!(sweep.state(&rollout), "active");
+    assert_eq!(report["criteria"]["settled"], 2);
+}
+
+#[test]
+fn an_open_pull_request_of_the_user_folds_its_conflict_into_a_new_merge_criterion() {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    sweep.authenticate("{me}");
+    sweep.serve_open("ws/a#3", "{me}");
+    let conflict = sweep.criterion(3, "conflict", MERGE_LANE);
+    let ci = sweep.criterion(3, "ci", MERGE_LANE);
+    let merge = "pr:bitbucket/ws/a/3:merge";
+
+    let dry = sweep.run(true);
+    assert_eq!(dry["criteria"]["superseded"], 2, "{dry}");
+    assert_eq!(sweep.state(&conflict), "active");
+    assert!(factory
+        .db()
+        .query_row("SELECT 1 FROM work WHERE key=?1", [merge], |_| Ok(()))
+        .is_err());
+
+    let report = sweep.run(false);
+
+    assert_eq!(report["criteria"]["superseded"], 2, "{report}");
+    for key in [&conflict, &ci] {
+        let (state, evidence, replacement) = sweep.row(key);
+        assert_eq!(state, "canceled");
+        assert_eq!(replacement.as_deref(), Some(merge));
+        assert!(evidence.starts_with("superseded: "), "{evidence}");
+    }
+    let created: (String, String, String, String, String, i64) = factory
+        .db()
+        .query_row(
+            "SELECT owner,capability,source,criterion,state,due>0 FROM work WHERE key=?1",
+            [merge],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        created,
+        (
+            MERGE_LANE.into(),
+            MERGE_LANE.into(),
+            "explicit".into(),
+            "a#3 merges to main".into(),
+            "active".into(),
+            1
+        )
+    );
+}
+
+#[test]
+fn an_open_pull_request_by_someone_else_supersedes_the_merge_lane_criterion() {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    sweep.authenticate("{me}");
+    sweep.serve_open("ws/a#4", "{someone}");
+    let ci = sweep.criterion(4, "ci", MERGE_LANE);
+    let review = sweep.criterion(4, "review-request", MERGE_LANE);
+    let other = sweep.criterion(4, "browser-qa", "alexander");
+
+    let report = sweep.run(false);
+
+    for key in [&ci, &review] {
+        let (state, evidence, replacement) = sweep.row(key);
+        assert_eq!(state, "canceled");
+        assert_eq!(replacement.as_deref(), Some("pr:bitbucket/ws/a/4:merge"));
+        assert!(
+            evidence.contains("{someone}") && evidence.contains("{me}"),
+            "{evidence}"
+        );
+    }
+    assert_eq!(sweep.state(&other), "active");
+    assert!(factory
+        .db()
+        .query_row(
+            "SELECT 1 FROM work WHERE key='pr:bitbucket/ws/a/4:merge'",
+            [],
+            |_| Ok(())
+        )
+        .is_err());
+    assert_eq!(report["criteria"]["superseded"], 2);
+}
+
+#[test]
+fn an_existing_merge_criterion_replaces_the_sub_criterion_without_asking_who_wrote_the_pull_request(
+) {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    // No identity is served, so a lookup would fail.
+    sweep.serve_open("ws/a#6", "{me}");
+    let merge = sweep.criterion(6, "merge", MERGE_LANE);
+    let ci = sweep.criterion(6, "ci", MERGE_LANE);
+
+    let report = sweep.run(false);
+
+    assert_eq!(sweep.state(&ci), "canceled");
+    assert_eq!(sweep.state(&merge), "active");
+    assert_eq!(report["criteria"]["superseded_items"][0]["created"], false);
+}
+
+#[test]
+fn a_failed_read_keeps_the_criterion_and_reports_it() {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    sweep.serve("ws/a#1", "MERGED", "1111111111111111");
+    // No state is served for ws/a#5, so the reader fails.
+    let unread = sweep.criterion(5, "ci", MERGE_LANE);
+    let read = sweep.criterion(1, "ci", MERGE_LANE);
+    // An open PR whose author cannot be determined is kept the same way.
+    sweep.serve_open("ws/a#7", "{me}");
+    let unknown = sweep.criterion(7, "conflict", MERGE_LANE);
+
+    let report = sweep.run(false);
+
+    assert_eq!(sweep.state(&unread), "active");
+    assert_eq!(sweep.state(&unknown), "active");
+    assert_eq!(sweep.state(&read), "canceled");
+    let keys: Vec<_> = report["criteria"]["unreadable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, [unread.as_str(), unknown.as_str()]);
+    assert_eq!(report["criteria"]["kept"], 2);
 }

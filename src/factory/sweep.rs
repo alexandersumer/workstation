@@ -1,7 +1,7 @@
-//! Retire asks whose pull requests settled, from fresh provider readback.
+//! Retire asks and criteria whose pull requests settled, from fresh provider readback.
 
 use super::progress::{self, AskDisposition};
-use super::{is_git_hash, name, now, Result};
+use super::{is_git_hash, name, now, settle_merge, MergeProof, Result};
 use regex::Regex;
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{json, Value};
@@ -14,6 +14,19 @@ use std::time::{Duration, Instant};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const READERS: usize = 4;
+const OPEN: &str = "state IN ('ready','active','waiting','blocked')";
+/// A merge does not retire live rollout work: a criterion whose suffix names one of these outlives its PR.
+const LIVE_WORK: [&str; 6] = [
+    "runtime",
+    "rollout",
+    "deployment",
+    "rollback-gate",
+    "preview-cleanup",
+    "acceptance",
+];
+/// The merge lane tracks these through `pull-request read blockers` and the PR's `:merge` criterion.
+const MERGE_LANE_OWNER: &str = "merge-bitbucket";
+const MERGE_LANE_SUBCRITERIA: [&str; 3] = ["ci", "conflict", "review-request"];
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Pr {
@@ -36,8 +49,12 @@ impl Pr {
 }
 
 enum State {
-    Open(Option<String>),
-    Merged,
+    Open {
+        head: Option<String>,
+        author: Option<String>,
+    },
+    /// The source and merge revisions, when the provider reports both.
+    Merged(Option<(String, String)>),
     Closed,
 }
 
@@ -152,45 +169,67 @@ fn run_reader(mut command: Command) -> Result<Value> {
     Ok(serde_json::from_str(&text)?)
 }
 
-/// Bitbucket reads go through `workctl pull-request read show`; tests substitute the reader binary.
+/// Bitbucket reads go through `workctl pull-request read`; tests substitute the reader binary.
+fn workctl_reader(read: &[&str], pr: Option<&Pr>) -> Result<Command> {
+    let reader = match std::env::var_os("WORKCTL_FACTORY_PR_READER") {
+        Some(reader) => reader.into(),
+        None => std::env::current_exe()?,
+    };
+    let mut command = Command::new(reader);
+    command
+        .args(["--json", "pull-request", "read", "--non-interactive"])
+        .args(read);
+    if let Some(pr) = pr {
+        command.arg(format!("{}#{}", pr.repo, pr.id));
+    }
+    Ok(command)
+}
+
+/// The authenticated user's provider identity, as it appears in a pull request's author.
+fn identity(github: bool) -> Result<String> {
+    let (item, field) = if github {
+        let mut command = Command::new("gh");
+        command.args(["api", "user"]);
+        (run_reader(command)?, "login")
+    } else {
+        (run_reader(workctl_reader(&["identity"], None)?)?, "uuid")
+    };
+    Ok(item[field]
+        .as_str()
+        .ok_or("provider returned no identity")?
+        .to_owned())
+}
+
 fn read(pr: &Pr) -> Result<State> {
-    let (item, head) = if pr.github {
+    let text = |item: &Value, pointer: &str| {
+        item.pointer(pointer)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let (item, head, merge, author) = if pr.github {
         let mut command = Command::new("gh");
         command
             .args(["pr", "view", &pr.id.to_string(), "--repo", &pr.repo])
-            .args(["--json", "state,headRefOid"]);
+            .args(["--json", "state,headRefOid,mergeCommit,author"]);
         let item = run_reader(command)?;
-        let head = item["headRefOid"].as_str().map(str::to_owned);
-        (item, head)
+        let head = text(&item, "/headRefOid");
+        let merge = text(&item, "/mergeCommit/oid");
+        let author = text(&item, "/author/login");
+        (item, head, merge, author)
     } else {
-        let reader = match std::env::var_os("WORKCTL_FACTORY_PR_READER") {
-            Some(reader) => reader.into(),
-            None => std::env::current_exe()?,
-        };
-        let mut command = Command::new(reader);
-        command
-            .args([
-                "--json",
-                "pull-request",
-                "read",
-                "--non-interactive",
-                "show",
-            ])
-            .arg(format!("{}#{}", pr.repo, pr.id));
-        let item = run_reader(command)?;
-        let head = item
-            .pointer("/source/commit/hash")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        (item, head)
+        let item = run_reader(workctl_reader(&["show"], Some(pr))?)?;
+        let head = text(&item, "/source/commit/hash");
+        let merge = text(&item, "/merge_commit/hash");
+        let author = text(&item, "/author/uuid");
+        (item, head, merge, author)
     };
     match item["state"]
         .as_str()
         .map(str::to_ascii_uppercase)
         .as_deref()
     {
-        Some("OPEN") => Ok(State::Open(head)),
-        Some("MERGED") => Ok(State::Merged),
+        Some("OPEN") => Ok(State::Open { head, author }),
+        Some("MERGED") => Ok(State::Merged(head.zip(merge))),
         Some("DECLINED" | "SUPERSEDED" | "CLOSED") => Ok(State::Closed),
         _ => Err("unrecognized provider state".into()),
     }
@@ -222,7 +261,10 @@ enum Verdict {
 
 fn judge(ask: &Ask, reads: &Reads) -> Verdict {
     if let Some((pr, expected)) = &ask.reviewed {
-        if let Some(Ok(State::Open(Some(head)))) = reads.get(pr) {
+        if let Some(Ok(State::Open {
+            head: Some(head), ..
+        })) = reads.get(pr)
+        {
             let (expected, head) = (expected.to_ascii_lowercase(), head.to_ascii_lowercase());
             if !expected.starts_with(&head) && !head.starts_with(&expected) {
                 return Verdict::Retire(
@@ -241,8 +283,8 @@ fn judge(ask: &Ask, reads: &Reads) -> Verdict {
     for pr in &ask.prs {
         match &reads[pr] {
             Err(error) => return Verdict::Unreadable(format!("{}: {error}", pr.url())),
-            Ok(State::Open(_)) => open = true,
-            Ok(State::Merged) => settled.push(format!("{} merged", pr.url())),
+            Ok(State::Open { .. }) => open = true,
+            Ok(State::Merged(_)) => settled.push(format!("{} merged", pr.url())),
             Ok(State::Closed) => {
                 all_merged = false;
                 settled.push(format!("{} closed", pr.url()));
@@ -258,6 +300,264 @@ fn judge(ask: &Ask, reads: &Reads) -> Verdict {
         AskDisposition::Closed
     };
     Verdict::Retire(reason, settled.join("; "))
+}
+
+struct Criterion {
+    key: String,
+    owner: String,
+    pr: Pr,
+    suffix: String,
+}
+
+impl Criterion {
+    fn live(&self) -> bool {
+        LIVE_WORK.iter().any(|word| self.suffix.contains(word))
+    }
+
+    fn merge_lane_subcriterion(&self) -> bool {
+        self.owner == MERGE_LANE_OWNER && MERGE_LANE_SUBCRITERIA.contains(&self.suffix.as_str())
+    }
+
+    /// The criterion that tracks this PR's terminal merge.
+    fn merge_key(&self) -> String {
+        let resource = &self.key[..self.key.len() - self.suffix.len()];
+        format!("{resource}merge")
+    }
+}
+
+enum Outcome {
+    Verify(String, Option<(String, String)>),
+    Cancel(&'static str, String),
+    Supersede { evidence: String, create: bool },
+    Keep,
+    Unreadable(String),
+}
+
+fn judge_criterion(
+    criterion: &Criterion,
+    reads: &Reads,
+    merges: &mut BTreeSet<String>,
+    identities: &mut BTreeMap<bool, std::result::Result<String, String>>,
+) -> Outcome {
+    if criterion.live() {
+        return Outcome::Keep;
+    }
+    let url = criterion.pr.url();
+    match &reads[&criterion.pr] {
+        Err(error) => Outcome::Unreadable(format!("{url}: {error}")),
+        Ok(State::Merged(revisions)) if criterion.suffix == "merge" => {
+            Outcome::Verify(format!("{url} merged"), revisions.clone())
+        }
+        Ok(State::Merged(_)) => Outcome::Cancel("merged", format!("{url} merged")),
+        Ok(State::Closed) => Outcome::Cancel("closed", format!("{url} closed")),
+        Ok(State::Open { author, .. }) if criterion.merge_lane_subcriterion() => {
+            let replacement = criterion.merge_key();
+            if merges.contains(&replacement) {
+                return Outcome::Supersede {
+                    evidence: format!("{url} is open and {replacement} tracks its merge"),
+                    create: false,
+                };
+            }
+            let me = identities.entry(criterion.pr.github).or_insert_with(|| {
+                identity(criterion.pr.github).map_err(|error| error.to_string())
+            });
+            let (Some(author), Ok(me)) = (author, &*me) else {
+                return Outcome::Unreadable(format!("{url}: author or identity unreadable"));
+            };
+            if author != me {
+                return Outcome::Supersede {
+                    evidence: format!(
+                        "{url} is open and authored by {author}, not the authenticated user {me}"
+                    ),
+                    create: false,
+                };
+            }
+            merges.insert(replacement.clone());
+            Outcome::Supersede {
+                evidence: format!(
+                    "{url} is open and authored by the authenticated user; {replacement} created to track its merge"
+                ),
+                create: true,
+            }
+        }
+        Ok(State::Open { .. }) => Outcome::Keep,
+    }
+}
+
+fn cancel(
+    tx: &rusqlite::Transaction<'_>,
+    key: &str,
+    reason: &str,
+    evidence: &str,
+    replacement: Option<&str>,
+    now: i64,
+) -> Result<bool> {
+    let changed = tx.execute(
+        &format!(
+            "UPDATE work SET state='canceled',updated=?2,evidence=?3,replacement=coalesce(?4,replacement),
+             repair_dependency=NULL WHERE key=?1 AND {OPEN}"
+        ),
+        rusqlite::params![key, now, format!("{reason}: {evidence}"), replacement],
+    )?;
+    Ok(changed == 1)
+}
+
+/// The open PR-keyed criteria that are not asks, and the PRs' existing `:merge` criteria.
+fn load_criteria(
+    conn: &Connection,
+    asks: &BTreeSet<String>,
+) -> Result<(Vec<Criterion>, BTreeSet<String>)> {
+    let mut query = conn.prepare(&format!(
+        "SELECT key,owner FROM work
+         WHERE key LIKE 'pr:%' AND {OPEN} ORDER BY key"
+    ))?;
+    let rows = query
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let criteria = rows
+        .into_iter()
+        .filter(|(key, _)| !asks.contains(key))
+        .filter_map(|(key, owner)| {
+            let (pr, suffix) = parse_key(&key)?;
+            let suffix = suffix.to_owned();
+            Some(Criterion {
+                key,
+                owner,
+                pr,
+                suffix,
+            })
+        })
+        .collect();
+    let mut query =
+        conn.prepare("SELECT key FROM work WHERE key LIKE 'pr:%:merge' AND state<>'canceled'")?;
+    let merges = query
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok((criteria, merges))
+}
+
+/// Settle every open PR-keyed criterion whose PR no longer needs it, and fold the merge lane's
+/// per-PR sub-criteria into the PR's `:merge` criterion.
+fn settle_criteria(
+    conn: &mut Connection,
+    criteria: &[Criterion],
+    mut merges: BTreeSet<String>,
+    reads: &Reads,
+    dry_run: bool,
+) -> Result<Value> {
+    let mut identities = BTreeMap::new();
+    let plans: Vec<_> = criteria
+        .iter()
+        .map(|criterion| {
+            (
+                criterion,
+                judge_criterion(criterion, reads, &mut merges, &mut identities),
+            )
+        })
+        .collect();
+    let tx = (!dry_run)
+        .then(|| conn.transaction_with_behavior(TransactionBehavior::Immediate))
+        .transpose()?;
+    let timestamp = now();
+    let (mut settled, mut superseded, mut unreadable) = (Vec::new(), Vec::new(), Vec::new());
+    let mut kept = 0;
+    for (criterion, outcome) in plans {
+        let key = &criterion.key;
+        match outcome {
+            Outcome::Keep => kept += 1,
+            Outcome::Unreadable(error) => {
+                kept += 1;
+                unreadable.push(json!({"key":key,"error":error}));
+            }
+            Outcome::Verify(evidence, revisions) => {
+                if let Some(tx) = &tx {
+                    let proof = revisions.map(|(source_sha, merge_sha)| MergeProof {
+                        merge_check: key.clone(),
+                        acceptance: None,
+                        release_at_merge: true,
+                        source_sha,
+                        merge_sha,
+                        evidence: evidence.clone(),
+                    });
+                    // Without both revisions, or if the proof is refused, the provider state still settles it.
+                    if proof.map_or(true, |proof| settle_merge(tx, proof, timestamp).is_err()) {
+                        let verified = tx.execute(
+                            &format!("UPDATE work SET state='verified',evidence=?2,updated=?3 WHERE key=?1 AND {OPEN}"),
+                            rusqlite::params![key, format!("Merged: {evidence}"), timestamp],
+                        )?;
+                        if verified != 1 {
+                            kept += 1;
+                            continue;
+                        }
+                    }
+                }
+                settled.push(
+                    json!({"key":key,"outcome":"verified","reason":"merged","evidence":evidence}),
+                );
+            }
+            Outcome::Cancel(reason, evidence) => {
+                if let Some(tx) = &tx {
+                    if !cancel(tx, key, reason, &evidence, None, timestamp)? {
+                        kept += 1;
+                        continue;
+                    }
+                }
+                settled.push(
+                    json!({"key":key,"outcome":"canceled","reason":reason,"evidence":evidence}),
+                );
+            }
+            Outcome::Supersede { evidence, create } => {
+                let replacement = criterion.merge_key();
+                if let Some(tx) = &tx {
+                    if create {
+                        let repo = &criterion.pr.repo;
+                        let name = repo.rsplit('/').next().unwrap_or(repo);
+                        tx.execute(
+                            "INSERT INTO work(key,repo,source,criterion,owner,next_action,capability,due,state,evidence,admitted,updated)
+                             VALUES(?1,?2,'explicit',?3,?4,?5,?4,?6,'active',?7,0,?6)
+                             ON CONFLICT(key) DO UPDATE SET criterion=excluded.criterion,owner=excluded.owner,
+                             next_action=excluded.next_action,capability=excluded.capability,due=excluded.due,
+                             state=excluded.state,evidence=excluded.evidence,updated=excluded.updated",
+                            rusqlite::params![
+                                replacement,
+                                repo,
+                                format!("{name}#{} merges to main", criterion.pr.id),
+                                MERGE_LANE_OWNER,
+                                "Verify the terminal merge from the provider's pull request state",
+                                timestamp,
+                                evidence,
+                            ],
+                        )?;
+                    }
+                    if !cancel(
+                        tx,
+                        key,
+                        "superseded",
+                        &evidence,
+                        Some(&replacement),
+                        timestamp,
+                    )? {
+                        kept += 1;
+                        continue;
+                    }
+                }
+                superseded.push(json!({"key":key,"replacement":replacement,"created":create,"evidence":evidence}));
+            }
+        }
+    }
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
+    Ok(json!({
+        "settled": settled.len(),
+        "superseded": superseded.len(),
+        "kept": kept,
+        "settled_items": settled,
+        "superseded_items": superseded,
+        "unreadable": unreadable,
+    }))
 }
 
 pub(super) fn run(conn: &mut Connection, dry_run: bool) -> Result<Value> {
@@ -279,41 +579,59 @@ pub(super) fn run(conn: &mut Connection, dry_run: bool) -> Result<Value> {
         .iter()
         .filter_map(|(key, next_action)| collect(key, next_action))
         .collect();
-    let prs: BTreeSet<Pr> = asks.iter().flat_map(|ask| ask.prs.clone()).collect();
+    let ask_keys: BTreeSet<String> = asks.iter().map(|ask| ask.key.clone()).collect();
+    let (criteria, merges) = load_criteria(conn, &ask_keys)?;
+    let prs: BTreeSet<Pr> = asks
+        .iter()
+        .flat_map(|ask| ask.prs.clone())
+        .chain(
+            criteria
+                .iter()
+                .filter(|criterion| !criterion.live())
+                .map(|criterion| criterion.pr.clone()),
+        )
+        .collect();
     let reads = read_all(&prs);
-    let tx = (!dry_run)
-        .then(|| conn.transaction_with_behavior(TransactionBehavior::Immediate))
-        .transpose()?;
-    let mut retired = Vec::new();
-    let mut unreadable = Vec::new();
-    for ask in &asks {
-        match judge(ask, &reads) {
-            Verdict::Keep => {}
-            Verdict::Unreadable(error) => unreadable.push(json!({"key":ask.key,"error":error})),
-            Verdict::Retire(reason, evidence) => {
-                if let Some(tx) = &tx {
-                    let result =
-                        progress::reconcile_ask(tx, &ask.key, reason, &evidence, None, now())?;
-                    if result["canceled"] != true {
-                        continue;
+    let (retired, unreadable) = {
+        let tx = if dry_run {
+            None
+        } else {
+            Some(conn.transaction_with_behavior(TransactionBehavior::Immediate)?)
+        };
+        let mut retired = Vec::new();
+        let mut unreadable = Vec::new();
+        for ask in &asks {
+            match judge(ask, &reads) {
+                Verdict::Keep => {}
+                Verdict::Unreadable(error) => unreadable.push(json!({"key":ask.key,"error":error})),
+                Verdict::Retire(reason, evidence) => {
+                    if let Some(tx) = &tx {
+                        let result =
+                            progress::reconcile_ask(tx, &ask.key, reason, &evidence, None, now())?;
+                        if result["canceled"] != true {
+                            continue;
+                        }
                     }
+                    kept -= 1;
+                    retired.push(json!({
+                        "key": ask.key,
+                        "reason": name(reason),
+                        "evidence": evidence,
+                    }));
                 }
-                kept -= 1;
-                retired.push(json!({
-                    "key": ask.key,
-                    "reason": name(reason),
-                    "evidence": evidence,
-                }));
             }
         }
-    }
-    if let Some(tx) = tx {
-        tx.commit()?;
-    }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        (retired, unreadable)
+    };
+    let criteria = settle_criteria(conn, &criteria, merges, &reads, dry_run)?;
     Ok(json!({
         "dry_run": dry_run,
         "retired": retired,
         "kept": kept,
         "unreadable": unreadable,
+        "criteria": criteria,
     }))
 }
