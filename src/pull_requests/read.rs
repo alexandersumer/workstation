@@ -380,6 +380,86 @@ fn log_tail(bytes: &[u8]) -> (Vec<String>, bool, Vec<String>) {
     (lines, truncated, matches)
 }
 
+/// What Bitbucket says about the pull requests opened from one source branch.
+pub(crate) enum BranchState {
+    None,
+    Open,
+    /// The newest merged or declined pull request and the source tip it carried.
+    Settled {
+        id: u64,
+        state: String,
+        head: String,
+    },
+}
+
+/// Looks pull requests up by source branch for factory worktree retirement.
+pub(crate) struct BranchLookup(Client);
+
+impl BranchLookup {
+    pub(crate) fn connect() -> Result<Self, String> {
+        let _signals =
+            runtime::Signals::install().map_err(|_| "Cannot install cancellation handlers")?;
+        check_curl()?;
+        Client::connect(true, false).map(Self)
+    }
+
+    pub(crate) fn state(&self, repository: &str, branch: &str) -> Result<BranchState, String> {
+        if !valid_slug(repository.split('/').next().unwrap_or_default())
+            || repository.matches('/').count() != 1
+            || branch.is_empty()
+            || branch.contains(['"', '\\'])
+        {
+            return Err("branch or repository cannot be queried".into());
+        }
+        let mut encoded = String::new();
+        for byte in format!("source.branch.name=\"{branch}\"").bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                encoded.push(char::from(byte));
+            } else {
+                use std::fmt::Write;
+                write!(&mut encoded, "%{byte:02X}").expect("encode Bitbucket query");
+            }
+        }
+        let query = format!(
+            "state=OPEN&state=MERGED&state=DECLINED&pagelen=50&fields=next,values.id,values.state,values.source.branch.name,values.source.commit.hash&q={encoded}"
+        );
+        let endpoint = format!("{API}/repositories/{repository}/pullrequests");
+        let mut found = BranchState::None;
+        let partial = self.0.bounded_page(&endpoint, &query, 2, |item: Value| {
+            if item.pointer("/source/branch/name").and_then(Value::as_str) != Some(branch) {
+                return Ok(false);
+            }
+            let id = item["id"]
+                .as_u64()
+                .ok_or("Bitbucket returned an invalid pull request ID")?;
+            match item["state"].as_str() {
+                Some("OPEN") => {
+                    found = BranchState::Open;
+                    return Ok(true);
+                }
+                Some(state @ ("MERGED" | "DECLINED")) => {
+                    let newer =
+                        !matches!(&found, BranchState::Settled { id: known, .. } if *known > id);
+                    let head = item.pointer("/source/commit/hash").and_then(Value::as_str);
+                    if let (true, Some(head)) = (newer, head) {
+                        found = BranchState::Settled {
+                            id,
+                            state: state.to_lowercase(),
+                            head: head.to_owned(),
+                        };
+                    }
+                }
+                _ => {}
+            }
+            Ok(false)
+        })?;
+        if partial && !matches!(found, BranchState::Open) {
+            return Err("Bitbucket page budget reached".into());
+        }
+        Ok(found)
+    }
+}
+
 pub(crate) fn run(options: Options) -> u8 {
     let (mut result, code) = match read(options) {
         Ok(result) => result,

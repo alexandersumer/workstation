@@ -2471,3 +2471,88 @@ fn worktrees_retire_on_positive_evidence_not_age() {
     assert_eq!(paths, [merged.as_str(), verified.as_str()]);
     assert_eq!(report["kept"]["criterion still open"], 1);
 }
+
+#[test]
+fn unbound_worktrees_retire_when_merged_and_stay_when_unsafe() {
+    let factory = Factory::new();
+    let base = factory.path().canonicalize().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let output = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    let origin = base.join("origin.git");
+    let repo = base.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(
+        &base,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            repo.to_str().unwrap(),
+            origin.to_str().unwrap(),
+        ],
+    );
+    git(
+        &repo,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&repo, &["fetch", "-q", "origin"]);
+    git(&repo, &["remote", "set-head", "origin", "main"]);
+    let root = base.join(".worktrees");
+    let add = |name: &str, extra: &[&str]| {
+        let dir = root.join(name);
+        let mut args = vec!["worktree", "add", "-q"];
+        args.extend(extra);
+        let dir_text = dir.to_str().unwrap();
+        match extra {
+            ["--detach"] => args.extend([dir_text, "main"]),
+            _ => args.extend(["-b", name, dir_text, "origin/main"]),
+        }
+        git(&repo, &args);
+        dir
+    };
+    let merged = add("merged", &[]);
+    let dirty = add("dirty", &[]);
+    std::fs::write(dirty.join("note"), "work").unwrap();
+    let ahead = add("ahead", &[]);
+    git(&ahead, &["commit", "-q", "--allow-empty", "-m", "more"]);
+    add("detached", &["--detach"]);
+    let held = add("held", &[]);
+    record_work(
+        &factory,
+        "task",
+        "o/r",
+        "chat:local/1",
+        "active",
+        "Link",
+        "1",
+    );
+    factory
+        .db()
+        .execute(
+            "UPDATE work SET build_worktree=?1 WHERE key='task'",
+            [held.to_str().unwrap()],
+        )
+        .unwrap();
+    let report = factory.run(&["retire-candidates"]);
+    let paths: Vec<_> = report["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, [merged.to_str().unwrap()]);
+    assert_eq!(report["kept"]["uncommitted changes"], 1);
+    assert_eq!(report["kept"]["no pull-request lookup for this remote"], 1);
+    assert_eq!(report["kept"]["criterion still open"], 1);
+    assert_eq!(report["kept"]["detached HEAD"], 1);
+}

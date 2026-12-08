@@ -593,6 +593,10 @@ fn execute(options: Options) -> Result<Value> {
     if let Action::Access { command } = options.command {
         return access::run(&mut conn, command);
     }
+    if let Action::RetireCandidates = options.command {
+        // Provider lookups can be slow; never hold the ledger write lock for them.
+        return cleanup::retire_candidates(&conn, &options.workspace);
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // The write lock may take long enough for a claim or deadline to expire.
     let value = apply(&tx, options.command, now(), &options.workspace)?;
@@ -751,7 +755,6 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             evidence,
         } => progress::digest(tx, check, delivered.zip(evidence), now),
         Action::Status => status(tx, now),
-        Action::RetireCandidates => cleanup::retire_candidates(tx, workspace),
         Action::Put(work) => put(tx, work, false, now),
         Action::ObserveConflict(observation) => observe_conflict(tx, observation, now),
         Action::ObserveCi(observation) => observe_ci(tx, observation, now),
@@ -1136,7 +1139,10 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             }
             Ok(json!({"receipt":receipt,"result":result,"changed":previous != result}))
         }
-        Action::Guide | Action::Watchdog { .. } | Action::Access { .. } => {
+        Action::Guide
+        | Action::Watchdog { .. }
+        | Action::Access { .. }
+        | Action::RetireCandidates => {
             unreachable!("handled outside the transaction")
         }
     }

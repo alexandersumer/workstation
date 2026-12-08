@@ -1,7 +1,8 @@
-//! Worktree retirement from positive ledger evidence, never from age.
+//! Worktree retirement from positive evidence, never from age: ledger state, a settled pull request, or merged content.
 
 use super::Result;
-use rusqlite::{params, Transaction};
+use crate::pull_requests::read::{BranchLookup, BranchState};
+use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -35,8 +36,8 @@ struct Item {
 }
 
 /// Why a PR's worktrees are done: its merge check verified, or a provider readback closed its asks.
-fn settled_pr(tx: &Transaction<'_>, resource: &str) -> Option<String> {
-    tx.query_row(
+fn settled_pr(conn: &Connection, resource: &str) -> Option<String> {
+    conn.query_row(
         "SELECT key FROM work WHERE substr(key,1,length(?1)+1)=?1||':'
          AND ((key=?1||':merge' AND state='verified')
            OR (state='canceled' AND (evidence LIKE 'merged: %' OR evidence LIKE 'closed: %')))
@@ -47,10 +48,10 @@ fn settled_pr(tx: &Transaction<'_>, resource: &str) -> Option<String> {
     .ok()
 }
 
-pub(super) fn retire_candidates(tx: &Transaction<'_>, workspace: &Path) -> Result<Value> {
+pub(super) fn retire_candidates(conn: &Connection, workspace: &Path) -> Result<Value> {
     let root = workspace.canonicalize()?.join(".worktrees");
     let busy = process_directories()?;
-    let mut rows = tx.prepare(
+    let mut rows = conn.prepare(
         "SELECT build_worktree,key,state,state IN ('candidate','ready','active','waiting','blocked')
          FROM work WHERE build_worktree IS NOT NULL ORDER BY build_worktree,key",
     )?;
@@ -70,10 +71,11 @@ pub(super) fn retire_candidates(tx: &Transaction<'_>, workspace: &Path) -> Resul
     }
     let mut candidates = Vec::new();
     let mut kept: BTreeMap<&str, u32> = BTreeMap::new();
+    let unbound = unbound_worktrees(&root, &by_path);
     for (path, items) in by_path {
         let directory = Path::new(&path);
         let pr = items.iter().find_map(|item| {
-            let settled = settled_pr(tx, &pr_resource(&item.key)?)?;
+            let settled = settled_pr(conn, &pr_resource(&item.key)?)?;
             Some(format!("pull request settled by {settled}"))
         });
         let terminal = items.iter().all(|item| !item.open).then(|| {
@@ -92,5 +94,154 @@ pub(super) fn retire_candidates(tx: &Transaction<'_>, workspace: &Path) -> Resul
         };
         *kept.entry(reason).or_default() += 1;
     }
-    Ok(json!({"count":candidates.len(),"candidates":candidates,"kept":kept}))
+    let mut lookup = Lookup::default();
+    for path in unbound {
+        let directory = Path::new(&path);
+        let reason = if !directory.join(".git").is_file() {
+            "not a linked worktree under the workspace"
+        } else if busy.iter().any(|cwd| Path::new(cwd).starts_with(directory)) {
+            "a local process is using it"
+        } else {
+            match lookup.assess(directory) {
+                Ok(evidence) => {
+                    candidates.push(json!({"path":path,"evidence":evidence}));
+                    continue;
+                }
+                Err(reason) => reason,
+            }
+        };
+        *kept.entry(reason).or_default() += 1;
+    }
+    Ok(
+        json!({"count":candidates.len(),"candidates":candidates,"kept":kept,"lookup_errors":lookup.errors}),
+    )
+}
+
+/// Directories under the workspace the ledger never bound through build-start.
+fn unbound_worktrees(root: &Path, bound: &BTreeMap<String, Vec<Item>>) -> Vec<String> {
+    let known: BTreeSet<&Path> = bound.keys().map(|path| Path::new(path.as_str())).collect();
+    let mut paths: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .filter(|path| !known.contains(path.as_path()))
+        .filter_map(|path| path.to_str().map(str::to_owned))
+        .collect();
+    paths.sort();
+    paths
+}
+
+fn git(directory: &Path, args: &[&str]) -> Option<std::process::Output> {
+    Command::new("git")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+}
+
+fn git_text(directory: &Path, args: &[&str]) -> Option<String> {
+    let output = git(directory, args).filter(|output| output.status.success())?;
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Whether HEAD is reachable from `revision`; None when git cannot say.
+fn contained_in(directory: &Path, revision: &str) -> Option<bool> {
+    let status = git(
+        directory,
+        &["merge-base", "--is-ancestor", "HEAD", revision],
+    )?
+    .status;
+    match status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
+/// `workspace/slug` of a Bitbucket origin remote.
+fn bitbucket_repository(url: &str) -> Option<String> {
+    let rest = url.split_once("bitbucket.org")?.1;
+    let rest = rest.trim_start_matches([':', '/']).trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let (workspace, slug) = rest.split_once('/')?;
+    (!slug.contains('/')).then(|| format!("{workspace}/{slug}"))
+}
+
+#[derive(Default)]
+struct Lookup {
+    client: Option<std::result::Result<BranchLookup, String>>,
+    errors: BTreeSet<String>,
+}
+
+impl Lookup {
+    /// Positive evidence for an unbound worktree, or the reason it is kept.
+    fn assess(&mut self, directory: &Path) -> std::result::Result<String, &'static str> {
+        match git_text(directory, &["status", "--porcelain"]) {
+            Some(status) if status.is_empty() => {}
+            Some(_) => return Err("uncommitted changes"),
+            None => return Err(self.failed("git status failed")),
+        }
+        let Some(branch) = git_text(directory, &["symbolic-ref", "-q", "--short", "HEAD"]) else {
+            return Err("detached HEAD");
+        };
+        let default = git_text(
+            directory,
+            &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
+        )
+        .unwrap_or_else(|| "origin/main".into());
+        if contained_in(directory, &default) == Some(true) {
+            return Ok(format!("branch {branch} is contained in {default}"));
+        }
+        let Some(repository) = git_text(directory, &["remote", "get-url", "origin"])
+            .as_deref()
+            .and_then(bitbucket_repository)
+        else {
+            return Err("no pull-request lookup for this remote");
+        };
+        let client = self
+            .client
+            .get_or_insert_with(BranchLookup::connect)
+            .as_ref()
+            .map_err(Clone::clone);
+        let state = client.and_then(|client| client.state(&repository, &branch));
+        match state {
+            Err(error) => Err(self.failed(&error)),
+            Ok(BranchState::None) => Err("no settled pull request and not in the default branch"),
+            Ok(BranchState::Open) => Err("pull request still open"),
+            Ok(BranchState::Settled { id, state, head }) => match contained_in(directory, &head) {
+                Some(true) => Ok(format!("pull request {repository}/{id} is {state}")),
+                Some(false) => Err("commits newer than the settled pull request"),
+                None => Err("settled pull request head is not in the local clone"),
+            },
+        }
+    }
+
+    fn failed(&mut self, error: &str) -> &'static str {
+        if self.errors.len() < 5 {
+            self.errors.insert(crate::presentation::safe_text(error));
+        }
+        "pull-request lookup failed"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bitbucket_repository;
+
+    #[test]
+    fn bitbucket_remotes_name_their_repository() {
+        for url in [
+            "ssh://git@bitbucket.org/atlassian/alta.git",
+            "git@bitbucket.org:atlassian/alta.git",
+            "https://bitbucket.org/atlassian/alta",
+        ] {
+            assert_eq!(bitbucket_repository(url).as_deref(), Some("atlassian/alta"));
+        }
+        assert_eq!(bitbucket_repository("git@github.com:o/r.git"), None);
+    }
 }
