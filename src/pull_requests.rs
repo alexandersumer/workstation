@@ -88,6 +88,34 @@ struct User {
     account_id: Option<String>,
 }
 
+/// A response body the client can read: JSON by default, or a bounded text tail.
+trait Body: Sized {
+    const ACCEPT: &'static str = "Accept: application/json";
+    const RANGE: Option<&'static str> = None;
+    /// Follow redirects to HTTPS; curl drops the bearer on a host change.
+    const FOLLOW: bool = false;
+    fn parse(body: &[u8]) -> Result<Self, &'static str>;
+}
+
+impl<T: DeserializeOwned> Body for T {
+    fn parse(body: &[u8]) -> Result<Self, &'static str> {
+        serde_json::from_slice(body)
+            .map_err(|_| "Bitbucket response did not match the expected JSON schema")
+    }
+}
+
+/// The last bytes of a plain-text log.
+struct LogTail(Vec<u8>);
+
+impl Body for LogTail {
+    const ACCEPT: &'static str = "Accept: */*";
+    const RANGE: Option<&'static str> = Some("Range: bytes=-200000");
+    const FOLLOW: bool = true;
+    fn parse(body: &[u8]) -> Result<Self, &'static str> {
+        Ok(Self(body.to_vec()))
+    }
+}
+
 #[derive(Deserialize)]
 struct Page<T> {
     values: Vec<T>,
@@ -274,7 +302,7 @@ impl Client {
         Ok(client)
     }
 
-    fn request<T: DeserializeOwned>(&self, url: &str) -> Result<T, String> {
+    fn request<T: Body>(&self, url: &str) -> Result<T, String> {
         self.read_retry(|attempt| self.send("GET", url, attempt, None))
     }
 
@@ -360,7 +388,7 @@ impl Client {
         }
     }
 
-    fn send<T: DeserializeOwned>(
+    fn send<T: Body>(
         &self,
         method: &str,
         url: &str,
@@ -382,7 +410,7 @@ impl Client {
         result
     }
 
-    fn send_with_token<T: DeserializeOwned>(
+    fn send_with_token<T: Body>(
         &self,
         method: &str,
         url: &str,
@@ -412,7 +440,7 @@ impl Client {
         result
     }
 
-    fn request_once<T: DeserializeOwned>(
+    fn request_once<T: Body>(
         &self,
         method: &str,
         url: &str,
@@ -427,8 +455,14 @@ impl Client {
             .map_err(|_| invalid("Cannot prepare HTTP authentication"))?;
         drop(writer);
         let mut command = Command::new("curl");
+        command.arg("--disable");
+        if T::FOLLOW {
+            command.args(["--location", "--proto-redir", "=https", "--max-redirs", "3"]);
+        }
+        if let Some(range) = T::RANGE {
+            command.args(["--header", range]);
+        }
         command.args([
-            "--disable",
             "--config",
             "-",
             "--silent",
@@ -442,7 +476,7 @@ impl Client {
             "--max-filesize",
             "250000",
             "--header",
-            "Accept: application/json",
+            T::ACCEPT,
             "--request",
             method,
             "--write-out",
@@ -476,14 +510,13 @@ impl Client {
             return Err(RequestError::Transport(output.code));
         }
         let code = status.ok_or_else(|| invalid("Bitbucket response has no HTTP status"))?;
-        if code != 200 {
+        if code != 200 && !(code == 206 && T::RANGE.is_some()) {
             return Err(RequestError::Http(code));
         }
         let body = parts
             .next()
             .ok_or_else(|| invalid("Bitbucket response has no body"))?;
-        serde_json::from_slice(body)
-            .map_err(|_| invalid("Bitbucket response did not match the expected JSON schema"))
+        T::parse(body).map_err(invalid)
     }
 
     fn any_page<T: DeserializeOwned>(

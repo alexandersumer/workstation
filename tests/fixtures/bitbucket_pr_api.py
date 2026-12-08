@@ -119,6 +119,53 @@ class Api(http.server.BaseHTTPRequestHandler):
                                           "merge_commit": {"hash": "abc123"}})
             if path == collection + "/3/tasks":
                 return self.respond(200, {"values": [{"id": 4, "state": "RESOLVED"}]})
+            full = "abcdef123456" + "0" * 28
+            if path == collection + "/4":
+                return self.respond(200, {"id": 4, "state": "OPEN",
+                                          "source": {"commit": {"hash": "abcdef123456"}}})
+            if path == collection + "/4/commits":
+                return self.respond(200, {"values": [{"hash": full}]})
+            if path == collection + "/4/statuses":
+                return self.respond(200, {"values": [{"name": "Pipeline", "state": "FAILED",
+                                                      "url": "https://bitbucket.org/team/one/pipelines/results/7"}]})
+            if path == base + "team/one/pipelines":
+                if query.get("target.commit.hash") != [full]:
+                    return self.respond(400, {})
+                return self.respond(200, {"values": [
+                    {"uuid": "{11111111-1111-1111-1111-111111111111}", "build_number": 7,
+                     "state": {"name": "COMPLETED", "result": {"name": "FAILED"}},
+                     "target": {"commit": {"hash": full}}},
+                    {"uuid": "{22222222-2222-2222-2222-222222222222}", "build_number": 6,
+                     "state": {"name": "COMPLETED", "result": {"name": "SUCCESSFUL"}},
+                     "target": {"commit": {"hash": "f" * 40}}},
+                ]})
+            steps = base + "team/one/pipelines/%7B11111111-1111-1111-1111-111111111111%7D/steps/"
+            if path == steps:
+                return self.respond(200, {"values": [
+                    {"name": "Lint", "uuid": "{33333333-3333-3333-3333-333333333333}",
+                     "state": {"name": "COMPLETED", "result": {"name": "SUCCESSFUL"}}},
+                    {"name": "Unit Tests", "uuid": "{44444444-4444-4444-4444-444444444444}",
+                     "state": {"name": "COMPLETED", "result": {"name": "FAILED"}}},
+                ]})
+            if path == steps + "%7B44444444-4444-4444-4444-444444444444%7D/log":
+                self.send_response(307)
+                self.send_header("Location", origin + "/2.0/log-storage/unit")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if path == "/2.0/log-storage/unit":
+                if self.headers.get("Range") != "bytes=-200000":
+                    return self.respond(400, {})
+                lines = [f"line {i}" for i in range(300)]
+                lines += ["\x1b[31m FAIL  suite > broken case\x1b[0m", "token=hunter2 uploaded",
+                          "Authorization: Bearer abc.def", "x" * 900]
+                payload = "\n".join(lines).encode()
+                self.send_response(206)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
         if mode in {"auth_expiry", "identity_change", "unchanged_token"} and path.endswith("/8/approve") and not renewed:
             (root / "oauth-expired").touch()
             return self.respond(401, {})

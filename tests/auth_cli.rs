@@ -2499,6 +2499,29 @@ fn factory_bitbucket_reads_preserve_scope_and_partial_coverage() {
     assert_eq!(merged["state"], "MERGED");
     let tasks = read(&["show", "team/one#3", "--section", "tasks"], 0);
     assert_eq!(tasks["items"][0]["state"], "RESOLVED");
+    let pipelines = read(&["show", "team/one#4", "--section", "pipelines"], 0);
+    assert_eq!(pipelines["status"], "complete");
+    assert_eq!(pipelines["items"].as_array().unwrap().len(), 1);
+    let pipeline = &pipelines["items"][0];
+    assert_eq!(pipeline["state"], "COMPLETED/FAILED");
+    assert_eq!(pipeline["step_states"]["COMPLETED/SUCCESSFUL"], 1);
+    let step = &pipeline["failed_steps"][0];
+    assert_eq!(step["name"], "Unit Tests");
+    assert_eq!(step["log_truncated"], true, "{step}");
+    let tail: Vec<&str> = step["log_tail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line.as_str().unwrap())
+        .collect();
+    assert_eq!(tail.len(), 200);
+    assert!(tail.contains(&" FAIL  suite > broken case"));
+    assert!(tail.contains(&"token=[redacted] uploaded"));
+    assert!(tail.contains(&"Authorization: Bearer [redacted]"));
+    assert!(tail.last().unwrap().chars().count() <= 401);
+    assert_eq!(step["failure_lines"][0], " FAIL  suite > broken case");
+    assert_eq!(pipelines["statuses"][0]["state"], "FAILED");
+    assert!(!pipelines.to_string().contains("hunter2"));
     assert!(api.posts().is_empty());
     assert!(fixture.calls().iter().all(|call| call[0] != "twg"));
 }

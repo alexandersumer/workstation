@@ -112,7 +112,7 @@ For Bitbucket PR writes, reuse the verified branch-settings baseline in `.artifa
 
 ## Review pull requests
 
-Verify Bitbucket identity with `workctl --json pull-request read --non-interactive identity` against the live roster. Read PRs with `show WORKSPACE/REPO#ID`, adding `--section activity|checks|comments|tasks` as needed. If cross-repository teammate discovery fails, use verified cached candidates and `open WORKSPACE/REPO` for the configured review repositories, filtered by the live roster and current head. Preserve per-author watermarks until their all-state windows are verified.
+Verify Bitbucket identity with `workctl --json pull-request read --non-interactive identity` against the live roster. Read PRs with `show WORKSPACE/REPO#ID`, adding `--section activity|checks|comments|pipelines|tasks` as needed. If cross-repository teammate discovery fails, use verified cached candidates and `open WORKSPACE/REPO` for the configured review repositories, filtered by the live roster and current head. Preserve per-author watermarks until their all-state windows are verified.
 
 Review the current diff and provider discussion. A PR already reviewed at its current head waits until the head or discussion changes. When a project session could settle a concrete question, follow an existing link or make one focused lookup by PR or ticket. Carry forward findings that still apply to the current head and make your own judgment.
 
@@ -130,7 +130,7 @@ With standing permission to request review in Slack, batch requests for open, re
 
 Create a merge hold only for explicit manual direction or a concrete prerequisite to merging, naming what merging now would break and how to verify release. When a rollout control keeps a merged change inactive, track activation as rollout work.
 
-Fix material blockers on the existing PR and push after focused checks and hooks pass.
+Fix material blockers on the existing PR and push after focused checks and hooks pass. Before repairing a failed build, read the failing step's log with `workctl --json pull-request read --non-interactive show --section pipelines WORKSPACE/REPO#ID`: it lists the head's pipelines, each failed step's name, its `failure_lines`, and the last 200 log lines.
 
 Repair required CI failures and conflicts independently of merge authorization and holds. Read `list --repairs --due` with discovery. Record a current required failure with `observe-ci PR failed --source-sha SHA --evidence CHECK` and fresh conflicts with `observe-conflict PR conflicting --source-sha SHA --target-sha TARGET --evidence PROOF`; a checkout conflict uses the conflict criterion. Take the first repair action in the same pass under the original request or the repository's standing grant: claim the PR, confirm worktree ownership and both refs, and use the existing workflow. Retry a verified transient failure once on the same head with `prepare CLAIM ci-retry --expected SHA --observed SHA --before CHECK_KEY --intent INTENT` and read back the new run. For a reproducible fault, make the smallest fix, run checks and hooks, and publish to the source branch. Record the first attempt with `put --first-action PROOF`; use `put --dependency CONDITION` only while waiting on a named person, provider result, or prerequisite. If a project driver owns the branch and its instructions cover the repair, assign it the criterion for Resume, and reclaim it if the driver cannot act.
 

@@ -1,5 +1,5 @@
 //! Read-only Bitbucket evidence for factory workers.
-use super::{check_curl, print_review_request, repository, valid_slug, Client, API};
+use super::{check_curl, print_review_request, repository, valid_slug, Client, LogTail, API};
 use crate::{presentation, runtime};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -44,6 +44,7 @@ enum Section {
     Activity,
     Checks,
     Comments,
+    Pipelines,
     Tasks,
 }
 
@@ -53,6 +54,7 @@ impl Section {
             Self::Activity => "activity",
             Self::Checks => "mergeability/checks",
             Self::Comments => "comments",
+            Self::Pipelines => "pipelines",
             Self::Tasks => "tasks",
         }
     }
@@ -170,7 +172,9 @@ fn read(options: Options) -> Result<(Value, u8), String> {
             let repo = pull_request.repository;
             let id = pull_request.id;
             let endpoint = format!("{API}/repositories/{repo}/pullrequests/{id}");
-            if let Some(section) = section {
+            if matches!(section, Some(Section::Pipelines)) {
+                pipelines(&client, &repo, id)?
+            } else if let Some(section) = section {
                 collection(
                     &client,
                     &format!("{endpoint}/{}", section.path()),
@@ -187,6 +191,193 @@ fn read(options: Options) -> Result<(Value, u8), String> {
             }
         }
     })
+}
+
+const LOG_LINES: usize = 200;
+const FAILURE_LINES: usize = 40;
+const LOG_LINE_BYTES: usize = 400;
+const PIPELINES_DETAILED: usize = 5;
+
+/// Pipelines for a PR's current head, newest first, with the log tail of each failed step.
+fn pipelines(client: &Client, repo: &str, id: u64) -> Result<(Value, u8), String> {
+    let pr: Value = client.request(&format!("{API}/repositories/{repo}/pullrequests/{id}"))?;
+    let head = pr
+        .pointer("/source/commit/hash")
+        .and_then(Value::as_str)
+        .filter(|hash| hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("Bitbucket returned a pull request without a head commit")?
+        .to_ascii_lowercase();
+    // The PR's newest commit carries the full hash that pipelines filter on.
+    let commits: Value = client.request(&format!(
+        "{API}/repositories/{repo}/pullrequests/{id}/commits?pagelen=1&fields=values.hash"
+    ))?;
+    let head = commits
+        .pointer("/values/0/hash")
+        .and_then(Value::as_str)
+        .filter(|hash| hash.len() == 40 && hash.starts_with(&head))
+        .ok_or("Bitbucket did not return the head commit of the pull request")?
+        .to_ascii_lowercase();
+    let endpoint = format!("{API}/repositories/{repo}/pipelines");
+    // One page only: Bitbucket's next links for pipelines leave the repository path.
+    let page: Value = client.request(&format!(
+        "{endpoint}?sort=-created_on&pagelen=100&target.commit.hash={head}"
+    ))?;
+    let matching: Vec<Value> = page["values"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| pipeline_matches(item, &head, id))
+        .cloned()
+        .collect();
+    let partial = page["next"].is_string();
+    let mut listing =
+        json!({"status": if partial { "partial" } else { "complete" }, "items": matching});
+    let code = u8::from(partial);
+    let items = listing["items"].as_array().cloned().unwrap_or_default();
+    let mut detailed = Vec::new();
+    for pipeline in items.iter().take(PIPELINES_DETAILED) {
+        detailed.push(pipeline_detail(client, &endpoint, pipeline)?);
+    }
+    listing["items"] = json!(detailed);
+    listing["head"] = json!(head);
+    // Commit statuses name builds that never reached a step, such as a failed pipeline setup.
+    let statuses: Value = client.request(&format!(
+        "{API}/repositories/{repo}/pullrequests/{id}/statuses?pagelen=50&fields=next,values.name,values.state,values.description,values.url"
+    ))?;
+    listing["statuses"] = json!(statuses["values"]);
+    listing["omitted"] = json!(items.len().saturating_sub(PIPELINES_DETAILED));
+    Ok((listing, code))
+}
+
+fn pipeline_matches(pipeline: &Value, head: &str, id: u64) -> bool {
+    let commit = pipeline
+        .pointer("/target/commit/hash")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    commit.starts_with(head)
+        || head.starts_with(&commit) && !commit.is_empty()
+        || pipeline
+            .pointer("/target/pullrequest/id")
+            .and_then(Value::as_u64)
+            == Some(id)
+            && commit.is_empty()
+}
+
+fn state_name(value: &Value) -> String {
+    let state = value["state"]["name"].as_str().unwrap_or("UNKNOWN");
+    match value.pointer("/state/result/name").and_then(Value::as_str) {
+        Some(result) => format!("{state}/{result}"),
+        None => state.into(),
+    }
+}
+
+fn pipeline_detail(client: &Client, endpoint: &str, pipeline: &Value) -> Result<Value, String> {
+    let uuid = pipeline["uuid"]
+        .as_str()
+        .filter(|uuid| {
+            uuid.bytes()
+                .all(|b| b.is_ascii_hexdigit() || matches!(b, b'{' | b'}' | b'-'))
+        })
+        .ok_or("Bitbucket returned a pipeline without a valid uuid")?;
+    let base = format!("{endpoint}/{}", encode_uuid(uuid));
+    let steps: Value = client.request(&format!(
+        "{base}/steps/?pagelen=100&fields=next,values.name,values.uuid,values.state"
+    ))?;
+    let mut listed = Vec::new();
+    let mut counts = std::collections::BTreeMap::new();
+    for step in steps["values"].as_array().into_iter().flatten() {
+        let state = state_name(step);
+        let failed = state.ends_with("/FAILED") || state.ends_with("/ERROR");
+        let mut entry = json!({"name": step["name"], "state": state});
+        if failed {
+            let step_uuid = step["uuid"]
+                .as_str()
+                .filter(|uuid| {
+                    uuid.bytes()
+                        .all(|b| b.is_ascii_hexdigit() || matches!(b, b'{' | b'}' | b'-'))
+                })
+                .ok_or("Bitbucket returned a step without a valid uuid")?;
+            match client.request::<LogTail>(&format!("{base}/steps/{}/log", encode_uuid(step_uuid)))
+            {
+                Ok(LogTail(bytes)) => {
+                    let (lines, truncated, matches) = log_tail(&bytes);
+                    entry["failure_lines"] = json!(matches);
+                    entry["log_tail"] = json!(lines);
+                    entry["log_truncated"] = json!(truncated);
+                }
+                Err(error) => entry["log_error"] = json!(error),
+            }
+        }
+        *counts.entry(state_of(step)).or_insert(0u32) += 1;
+        if failed {
+            listed.push(entry);
+        }
+    }
+    Ok(json!({
+        "build_number": pipeline["build_number"],
+        "uuid": uuid,
+        "state": state_name(pipeline),
+        "result": pipeline.pointer("/state/result"),
+        "created_on": pipeline["created_on"],
+        "completed_on": pipeline["completed_on"],
+        "commit": pipeline.pointer("/target/commit/hash"),
+        "steps_total": steps["values"].as_array().map_or(0, Vec::len),
+        "step_states": counts,
+        "failed_steps": listed,
+        "steps_status": if steps["next"].is_string() { "partial" } else { "complete" },
+    }))
+}
+
+fn state_of(step: &Value) -> String {
+    state_name(step)
+}
+
+fn encode_uuid(uuid: &str) -> String {
+    uuid.replace('{', "%7B").replace('}', "%7D")
+}
+
+/// The last lines of a log with control characters removed, long lines cut, and
+/// credential-looking values masked.
+fn log_tail(bytes: &[u8]) -> (Vec<String>, bool, Vec<String>) {
+    static SECRET: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let secret = SECRET.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)(bearer\s+|(?:authorization|token|password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)\w*\s*[:=]\s*(?:(?:bearer|basic)\s+)?)[^\s'"]+"#,
+        )
+        .expect("static secret pattern")
+    });
+    let ansi = regex::Regex::new("\u{1b}\\[[0-9;?]*[ -/]*[@-~]").expect("static ANSI pattern");
+    let text = ansi
+        .replace_all(&String::from_utf8_lossy(bytes), "")
+        .into_owned();
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let clean: String = line
+                .chars()
+                .filter(|c| !c.is_control() || *c == '\t')
+                .collect();
+            let clean = secret.replace_all(&clean, "${1}[redacted]").into_owned();
+            match clean.char_indices().nth(LOG_LINE_BYTES) {
+                Some((at, _)) => format!("{}…", &clean[..at]),
+                None => clean,
+            }
+        })
+        .collect();
+    let failure = regex::Regex::new(r"✗|✘|×|\bFAIL\b|AssertionError|panicked|\bError:|\bFAILED\b")
+        .expect("static failure pattern");
+    let matches: Vec<String> = lines
+        .iter()
+        .filter(|line| failure.is_match(line) && !line.contains('✓'))
+        .take(FAILURE_LINES)
+        .cloned()
+        .collect();
+    let truncated = lines.len() > LOG_LINES;
+    if truncated {
+        lines.drain(..lines.len() - LOG_LINES);
+    }
+    (lines, truncated, matches)
 }
 
 pub(crate) fn run(options: Options) -> u8 {
