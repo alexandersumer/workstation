@@ -15,6 +15,8 @@ const INFORMATIONAL_AUTHORS: [&str; 3] = [
     "trust greenlight",
     "obsidian-owner-bot",
 ];
+const ORCHESTRATOR_REPORT: &str = "Review Orchestrator decision";
+const ESCALATION: &str = "escalate to human review";
 const REVIEW_BOT: &str = "ai-review-bot";
 const ORCHESTRATOR_DECISION: &str = "[review-orchestrator-decision]";
 const COMMENT_FIELDS: &str = concat!(
@@ -29,7 +31,8 @@ const CHECK_FIELDS: &str = concat!(
 );
 const DETAIL_FIELDS: &str = concat!(
     "fields=source.branch.name,source.commit.hash,participants.approved,",
-    "participants.state,participants.user.uuid"
+    "participants.state,participants.user.uuid,participants.user.display_name,",
+    "participants.user.nickname"
 );
 
 pub(super) fn read(client: &Client, owner: &str, workspace: &str, max_pages: u16) -> (Value, u8) {
@@ -93,22 +96,6 @@ fn describe(
     let tasks = gather("tasks", TASK_FIELDS)?;
     let checks = gather("mergeability/checks", CHECK_FIELDS)?;
     let (ci, failed_steps, build) = ci(client, repo, id, &head)?;
-    // Code Insights findings are a separate API; a refusal is reported, not dropped.
-    let (reports, reports_error, open_findings) = match reports(client, repo, &head, max_pages) {
-        Ok((reports, open, complete)) => {
-            partial |= !complete;
-            (reports, Value::Null, open)
-        }
-        Err(error) => {
-            partial = true;
-            (Vec::new(), json!(error), 0)
-        }
-    };
-    let open_tasks: Vec<Value> = tasks
-        .iter()
-        .filter(|task| task["state"] == "UNRESOLVED")
-        .map(|task| json!({"id": task["id"], "excerpt": excerpt(&task["content"]["raw"])}))
-        .collect();
     let participants = detail["participants"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
@@ -121,16 +108,38 @@ fn describe(
         .filter(|p| p["approved"] == true)
         .filter_map(|p| p.pointer("/user/uuid")?.as_str())
         .collect();
-    let unaddressed = unaddressed(&comments, owner, &approvers);
-    let approvals = approvers.len();
-    let changes_requested = others()
-        .filter(|p| p["state"] == "changes_requested")
-        .count();
     let required = checks
         .iter()
         .find(|check| check.pointer("/check/kind") == Some(&json!("minimum_approvals")))
         .and_then(|check| check.pointer("/requirement/minimum_approvals")?.as_u64())
         .unwrap_or(1);
+    let human_approvals = others()
+        .filter(|p| p["approved"] == true)
+        .filter(|p| !bot(p.get("user").unwrap_or(&Value::Null)))
+        .count() as u64;
+    let escalation_cleared = human_approvals >= required;
+    // Code Insights findings are a separate API; a refusal is reported, not dropped.
+    let (reports, reports_error, open_findings) =
+        match reports(client, repo, &head, max_pages, escalation_cleared) {
+            Ok((reports, open, complete)) => {
+                partial |= !complete;
+                (reports, Value::Null, open)
+            }
+            Err(error) => {
+                partial = true;
+                (Vec::new(), json!(error), 0)
+            }
+        };
+    let open_tasks: Vec<Value> = tasks
+        .iter()
+        .filter(|task| task["state"] == "UNRESOLVED")
+        .map(|task| json!({"id": task["id"], "excerpt": excerpt(&task["content"]["raw"])}))
+        .collect();
+    let unaddressed = unaddressed(&comments, owner, &approvers);
+    let approvals = approvers.len();
+    let changes_requested = others()
+        .filter(|p| p["state"] == "changes_requested")
+        .count();
     // Bitbucket reports a clean merge as reason "clean"; any other failed check is a conflict.
     let conflict = checks
         .iter()
@@ -227,6 +236,7 @@ fn reports(
     repo: &str,
     head: &str,
     max_pages: u16,
+    escalation_cleared: bool,
 ) -> Result<(Vec<Value>, usize, bool), String> {
     let base = format!("{API}/repositories/{repo}/commit/{head}/reports");
     let (listing, _) = collection(
@@ -262,30 +272,60 @@ fn reports(
             ));
         }
         complete &= annotations["status"] == "complete";
-        // The reporter's own verdict decides: passed and ignored annotations are dropped, skipped
-        // ones are listed as non-blocking, and any other result (or none) blocks.
-        let flagged: Vec<Value> = annotations["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|a| !matches!(a["result"].as_str(), Some("PASSED" | "IGNORED")))
-            .map(|a| {
-                json!({
-                    "summary": excerpt(&a["summary"]),
-                    "path": a["path"],
-                    "line": a["line"],
-                    "severity": a["severity"],
-                    "result": a["result"],
-                    "blocking": a["result"].as_str() != Some("SKIPPED"),
-                })
-            })
-            .collect();
+        let flagged = flag_annotations(&report["title"], &annotations["items"], escalation_cleared);
         open += flagged.iter().filter(|a| a["blocking"] == true).count();
         if report["result"] == "FAILED" || !flagged.is_empty() {
             found.push(json!({"title": report["title"], "result": report["result"], "annotations": flagged}));
         }
     }
     Ok((found, open, complete))
+}
+
+/// The reporter's own verdict decides: passed and ignored annotations are dropped, skipped ones
+/// are listed as non-blocking, and any other result (or none) blocks. The one exception is the
+/// Review Orchestrator's "escalate to human review" decision, which a human approval satisfies.
+fn flag_annotations(title: &Value, annotations: &Value, escalation_cleared: bool) -> Vec<Value> {
+    let orchestrator = title
+        .as_str()
+        .is_some_and(|t| t.eq_ignore_ascii_case(ORCHESTRATOR_REPORT));
+    annotations
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| !matches!(a["result"].as_str(), Some("PASSED" | "IGNORED")))
+        .map(|a| {
+            let cleared = escalation_cleared
+                && orchestrator
+                && a["summary"]
+                    .as_str()
+                    .is_some_and(|s| s.to_lowercase().contains(ESCALATION));
+            let mut item = json!({
+                "summary": excerpt(&a["summary"]),
+                "path": a["path"],
+                "line": a["line"],
+                "severity": a["severity"],
+                "result": a["result"],
+                "blocking": !cleared && a["result"].as_str() != Some("SKIPPED"),
+            });
+            if cleared {
+                item["cleared_by"] = json!("human-approval");
+            }
+            item
+        })
+        .collect()
+}
+
+/// Bot accounts never count as human approvals: `ai-review-bot`, `obsidian-owner-bot`, any
+/// `*-bot`, and the informational authors.
+fn bot(user: &Value) -> bool {
+    ["/display_name", "/nickname"].iter().any(|field| {
+        user.pointer(field)
+            .and_then(Value::as_str)
+            .is_some_and(|n| {
+                let n = n.to_lowercase();
+                n.ends_with("-bot") || INFORMATIONAL_AUTHORS.contains(&n.as_str())
+            })
+    })
 }
 
 fn excerpt(raw: &Value) -> String {
@@ -457,5 +497,49 @@ mod tests {
         assert_eq!(key("a", [1, 2]), key("a", [2, 1]));
         assert_ne!(key("a", [1, 2]), key("b", [1, 2]));
         assert_ne!(key("a", [1, 2]), key("a", [1, 3]));
+    }
+
+    fn escalation(summary: &str) -> Value {
+        json!([{"summary": summary, "result": "FAILED"}])
+    }
+
+    #[test]
+    fn escalation_with_enough_human_approvals_does_not_block() {
+        let title = json!("Review Orchestrator decision");
+        let flagged = flag_annotations(
+            &title,
+            &escalation("Decision: escalate to human review"),
+            true,
+        );
+        assert_eq!(flagged[0]["blocking"], false);
+        assert_eq!(flagged[0]["cleared_by"], "human-approval");
+    }
+
+    #[test]
+    fn escalation_without_human_approvals_blocks_and_other_decisions_always_block() {
+        let title = json!("Review Orchestrator decision");
+        let escalate = escalation("Decision: escalate to human review");
+        assert_eq!(
+            flag_annotations(&title, &escalate, false)[0]["blocking"],
+            true
+        );
+        let changes = escalation("Decision: request changes");
+        assert_eq!(
+            flag_annotations(&title, &changes, true)[0]["blocking"],
+            true
+        );
+        let other = json!("Some other report");
+        assert_eq!(
+            flag_annotations(&other, &escalate, true)[0]["blocking"],
+            true
+        );
+    }
+
+    #[test]
+    fn bot_accounts_are_not_human_approvers() {
+        let user = |name: &str| json!({"display_name": name, "nickname": name});
+        assert!(bot(&user("obsidian-owner-bot")));
+        assert!(bot(&user("Some-Bot")));
+        assert!(!bot(&user("Dion Smith")));
     }
 }
