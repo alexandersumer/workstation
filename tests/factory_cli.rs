@@ -1654,6 +1654,63 @@ fn record_work(
 }
 
 #[test]
+fn a_new_single_decision_ask_counts_once_and_an_existing_ask_does_not() {
+    let factory = Factory::new();
+    record_work(
+        &factory,
+        "kept",
+        "w/r",
+        "alexander",
+        "blocked",
+        "Scope ask",
+        "1",
+    );
+    record_work(&factory, "moved", "w/r", "review", "ready", "Working", "1");
+    let run = factory.start("merge-github");
+    record_work(
+        &factory,
+        "created",
+        "w/r",
+        "alexander",
+        "blocked",
+        "Scope ask",
+        "2",
+    );
+    record_work(
+        &factory,
+        "moved",
+        "w/r",
+        "alexander",
+        "blocked",
+        "Needs a decision",
+        "2",
+    );
+    record_work(
+        &factory,
+        "kept",
+        "w/r",
+        "alexander",
+        "blocked",
+        "Reworded ask",
+        "3",
+    );
+    let ask =
+        |key: &str| ["advance", &run, key, "ask", "--evidence", "Ask recorded"].map(String::from);
+    let call = |key: &str| {
+        let args = ask(key);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        factory.run(&refs)
+    };
+    assert_eq!(call("created")["advanced"], 1);
+    assert_eq!(call("created")["advanced"], 1);
+    assert_eq!(call("moved")["advanced"], 2);
+    let args = ask("kept");
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    factory.fail(&refs, "qualifying");
+    assert_eq!(factory.run(&["run-progress", &run])["advanced"], 2);
+}
+
+#[test]
 fn three_eligible_zero_advance_runs_stall_and_a_proven_action_clears_the_alert() {
     let factory = Factory::new();
     record_work(

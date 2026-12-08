@@ -518,7 +518,7 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
     let mut conn = Connection::open(db)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
-    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 4 {
+    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 5 {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
         match version {
@@ -526,8 +526,8 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
                 tx.execute_batch(include_str!("factory/schema.sql"))?;
                 tx.execute("INSERT INTO installed VALUES (?1)", [timestamp])?;
             }
-            1..=3 => {}
-            4 => {
+            1..=4 => {}
+            5 => {
                 tx.commit()?;
                 return Ok(conn);
             }
@@ -536,14 +536,17 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
         if version < 2 {
             tx.execute_batch(include_str!("factory/repair.sql"))?;
         }
-        for alias in USER_ALIASES {
-            tx.execute(
-                "UPDATE work SET owner=?1 WHERE owner=?2",
-                [USER_OWNER, alias],
-            )?;
+        if version < 4 {
+            for alias in USER_ALIASES {
+                tx.execute(
+                    "UPDATE work SET owner=?1 WHERE owner=?2",
+                    [USER_OWNER, alias],
+                )?;
+            }
+            tx.execute_batch(include_str!("factory/progress.sql"))?;
         }
-        tx.execute_batch(include_str!("factory/progress.sql"))?;
-        tx.pragma_update(None, "user_version", 4)?;
+        tx.execute_batch(include_str!("factory/asks.sql"))?;
+        tx.pragma_update(None, "user_version", 5)?;
         tx.commit()?;
     }
     Ok(conn)
@@ -604,6 +607,13 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                 params![lane, now],
             )?;
             let id = tx.last_insert_rowid();
+            tx.execute(
+                &format!(
+                    "INSERT INTO run_open_asks(run,key) SELECT ?1,key FROM work WHERE {}",
+                    progress::OPEN_ASK
+                ),
+                [id],
+            )?;
             let expired = progress::expire_gates(tx, now, Some(id))?;
             let mut run = json!({"run":id,"lane":lane,"expired":expired});
             if merge {
@@ -1701,8 +1711,9 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
     }
     let gates = progress::gate_summary(tx)?;
     let open_asks: u32 = tx.query_row(
-        "SELECT count(*) FROM work WHERE owner='alexander' AND state IN ('ready','active','waiting','blocked')",
-        [], |row| row.get(0),
+        &format!("SELECT count(*) FROM work WHERE {}", progress::OPEN_ASK),
+        [],
+        |row| row.get(0),
     )?;
     Ok(
         json!({"schema_version":1,"gates":gates,"open_asks":open_asks,"expired":expired,"lanes":lanes,"overdue":items,"stale":stale,"unsettled":receipts,"alerts":alerts}),

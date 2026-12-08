@@ -16,7 +16,12 @@ pub(super) enum AdvanceKind {
     ProviderWrite,
     Cancellation,
     Admission,
+    Ask,
 }
+
+/// A criterion is an open ask when the user owns it and it is not closed.
+pub(super) const OPEN_ASK: &str =
+    "owner='alexander' AND state IN ('ready','active','waiting','blocked')";
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(super) enum AskDisposition {
@@ -57,10 +62,14 @@ pub(super) fn advance(
     required(evidence, 1200)?;
     require_open_run(tx, run)?;
     let changed = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM work w JOIN work_changes c USING(key), runs r
-         WHERE w.key=?1 AND r.id=?2 AND c.id>r.change_cursor
-           AND (?3<>'cancellation' OR w.state='canceled')
-           AND (?3<>'admission' OR (w.admitted=1 AND w.state IN ('ready','active'))))",
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM work w JOIN work_changes c USING(key), runs r
+             WHERE w.key=?1 AND r.id=?2 AND c.id>r.change_cursor
+               AND (?3<>'cancellation' OR w.state='canceled')
+               AND (?3<>'admission' OR (w.admitted=1 AND w.state IN ('ready','active')))
+               AND (?3<>'ask' OR (w.key IN (SELECT key FROM work WHERE {OPEN_ASK})
+                    AND NOT EXISTS(SELECT 1 FROM run_open_asks a WHERE a.run=r.id AND a.key=w.key))))"
+        ),
         params![key, run, name(kind)],
         |row| row.get::<_, bool>(0),
     )?;
