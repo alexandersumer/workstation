@@ -20,8 +20,17 @@ These rules apply in every repository and to every agent. Repository instruction
 
 - Work is untracked by default. Create a Jira ticket or a spec only when I start a project, hand one off, or ask. Use the `project` skill for each.
 - A session that starts from a ticket key uses that key: name the worktree and branch after it, and update the ticket when the work is blocked or done. Never infer a key for other work.
-- Session titles are short, distinct, plain names for the work, such as `Catalog driver` or `TechOps hygiene section`. Keep ticket keys, repository lists, prefixes and numbers out of them, and use only current product terms, never retired ones. Drivers end in `driver`.
 - If Jira is unreachable, continue the work and say so.
+
+## Naming
+
+Names are for teammates who lack your context. Apply this to session titles, subagent descriptions and Jira summaries. Worktrees and branches follow the ticket-key rule above.
+
+- Name the subject a teammate knows, then what changes: `Headless workflows driver`, `Agent catalog retirement driver`, `Session engine memory regression`. Say sessions or session engine when the work is about them.
+- Prefer clear over short. Avoid bare mechanisms or vague nouns such as isolation, cleanup, hygiene or fix without their subject.
+- Leave out ticket keys, shard and environment codes, repository lists and numbers.
+- Use current product terms only. A retired term never appears in new names.
+- A driver's title ends in `driver`. A section driver is named after its section, such as `Adoption driver`. Each session names itself and the workers it starts.
 
 ## Writing
 
