@@ -56,6 +56,6 @@ Skills rely on these rules and do not restate them.
 - Reuse a result when nothing it covers has changed since. Do not rerun a passing check for reassurance.
 - Never say fixed, passing, or done without a result you observed. Name anything unchecked in one line.
 - Trust a write's success response. Read back only when the result is uncertain, before a retry, or when another writer can race.
-- Wait on CI, deploys, or reviews only when the requested outcome depends on them. Do independent work first, and hand the wait to a host monitor when one covers it.
+- Wait on CI, deploys, or reviews only when the requested outcome depends on them. Do independent work first, and hand the wait to a host monitor when one covers it. Give every wait loop a deadline and check its condition can come true where it runs; a loop without one keeps its session and parent agent running forever.
 - Give each blocker one or two attempts that can produce new evidence. Then report it with its owner and next action, and move on.
 - Make reversible decisions yourself. Ask only for production changes, irreversible actions, or scope the request does not cover.
