@@ -6,13 +6,13 @@ All examples use `workctl --json factory --workspace /path/to/workspace`. The CL
 
 ## Run on Claude Code
 
-The factory runs in Claude Code desktop. Each scheduled lane run is a fresh Sonnet session; the ledger, run details, and provider state are its only memory. A project driver is a long-lived Opus session that owns one project's criteria and starts Sonnet worker sessions.
+The factory runs in Claude Code desktop. Each scheduled lane run is a fresh Sonnet session; the ledger, run details, and provider state are its only memory. A project driver is a long-lived Opus session that owns one project's criteria and runs Sonnet workers as Agent-tool subagents.
 
 Session tools:
 
 - `mcp__ccd_session_mgmt__list_sessions` and `get_session` read sessions, their state (`idle`, `working`, `needs_input`, archived), and recent turns.
 - `mcp__ccd_session_mgmt__send_message`, or `SendMessage` to a `local_…` id, delivers a message to an existing session.
-- `mcp__ccd_session__start_session` starts a session; pass `model` explicitly.
+- `Agent` runs a worker as a subagent of the current session: `model: "sonnet"`, `isolation: "worktree"` or an explicit worktree under `.worktrees/<repo>-<task>`, and `run_in_background: true` when the work is long. Workers are subagents, not new sessions: the app refuses `mcp__ccd_session__start_session` on any turn Alexander did not type, so a scheduled run or a dispatched driver can only propose a session card. Call `start_session` only on Alexander's own turn, with `model` explicit.
 - `mcp__ccd_session_mgmt__get_usage` returns `plan.extraUsage.spent`, the month-to-date spend in USD.
 
 A Claude session owner is `chat:claude/LOCAL_SESSION_ID`, and its link is `claude://claude.ai/epitaxy/LOCAL_SESSION_ID`. Legacy `chat:local/CODEX_THREAD` owners stay valid until migrated. The project driver that takes over a Codex thread's work re-`put`s each open criterion with its own owner and keeps the key, evidence, and progress. `python3 -I scripts/software-factory/codex-handoff.py THREAD_ID…` summarizes a thread's request, latest turns, and open work read-only.
@@ -76,7 +76,7 @@ A reproduced failing case in an in-scope repository plus an ownership and duplic
 
 When a builder slot is free and no ready item fits it, use `list --owner resume --admission-candidates --limit 1` before fresh discovery. Confirm the repository is in the inventory, revalidate ownership and the first runnable action, then `admit --state candidate` with the same key. Retire a superseded candidate with `put --state canceled` and link its replacement.
 
-Three builder leases run concurrently, one per repository. `build-slots` shows capacity. Use `build-claim KEY WORKER` for the best ready item in each free repository; Resume may continue an active item or pass `--prerequisite-verified` after proving its gate cleared. Reuse the item's dedicated worktree under the workspace's `.worktrees`. A lease alone does not start work: run the first engineering command, then `build-start CLAIM RUN --worktree PATH --evidence RESULT --next-action ACTION`. Renew the lease while acting and release it after durable readback. A provider write takes its own resource claim.
+Three builder leases run concurrently, one per repository. `build-slots` shows capacity. Use `build-claim KEY WORKER` for the best ready item in each free repository; Resume may continue an active item or pass `--prerequisite-verified` after proving its gate cleared. Reuse the item's dedicated worktree under the workspace's `.worktrees`. The lease holder is the parent session, `chat:claude/PARENT_SESSION_ID`, with the subagent id in the evidence; the CLI accepts any worker string. A lease alone does not start work: run the first engineering command, then `build-start CLAIM RUN --worktree PATH --evidence RESULT --next-action ACTION`. Intake and Resume run builders as background subagents and record the subagent id in `--evidence`; a lane run that ends its turn first leaves the id for Resume to read. Renew the lease while acting and release it after durable readback. A provider write takes its own resource claim.
 
 Before committing, pushing, or opening a PR, check publication instructions and record the covering grant; when publication needs a direct request, record that decision as the next step.
 

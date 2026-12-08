@@ -2114,6 +2114,25 @@ fn build_leases_are_repository_scoped_and_only_a_worktree_action_starts_work() {
 }
 
 #[test]
+fn build_claim_accepts_a_parent_session_with_a_subagent_id() {
+    let factory = Factory::new();
+    record_work(
+        &factory,
+        "one",
+        "w/one",
+        "resume",
+        "ready",
+        "Authorized fix",
+        "0",
+    );
+    let worker = "chat:claude/local_parent/subagent/af6199106dc21057b";
+    let claim = factory.run(&["build-claim", "one", worker]);
+    assert_eq!(claim["slot"], 1);
+    assert_eq!(factory.run(&["build-slots"])["free"], 2);
+    factory.run(&["release", claim["claim"].as_str().unwrap()]);
+}
+
+#[test]
 fn observed_pr_head_and_terminal_state_only_cancel_obsolete_asks() {
     let factory = Factory::new();
     let pr = "pr:bitbucket/w/r/1";
