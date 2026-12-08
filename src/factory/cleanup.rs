@@ -70,7 +70,7 @@ pub(super) fn retire_candidates(conn: &Connection, workspace: &Path) -> Result<V
         by_path.entry(path).or_default().push(item);
     }
     let mut candidates = Vec::new();
-    let mut kept: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut kept: BTreeMap<String, u32> = BTreeMap::new();
     let unbound = unbound_worktrees(&root, &by_path);
     for (path, items) in by_path {
         let directory = Path::new(&path);
@@ -83,14 +83,16 @@ pub(super) fn retire_candidates(conn: &Connection, workspace: &Path) -> Result<V
             format!("criterion {} is {}", item.key, item.state)
         });
         let reason = if !directory.starts_with(&root) || !directory.join(".git").is_file() {
-            "not a linked worktree under the workspace"
+            "not a linked worktree under the workspace".to_owned()
         } else if busy.iter().any(|cwd| Path::new(cwd).starts_with(directory)) {
-            "a local process is using it"
+            "a local process is using it".to_owned()
+        } else if let Some(held) = held(directory) {
+            held
         } else if let Some(evidence) = pr.or(terminal) {
             candidates.push(json!({"path":path,"evidence":evidence}));
             continue;
         } else {
-            "criterion still open"
+            "criterion still open".to_owned()
         };
         *kept.entry(reason).or_default() += 1;
     }
@@ -98,16 +100,18 @@ pub(super) fn retire_candidates(conn: &Connection, workspace: &Path) -> Result<V
     for path in unbound {
         let directory = Path::new(&path);
         let reason = if !directory.join(".git").is_file() {
-            "not a linked worktree under the workspace"
+            "not a linked worktree under the workspace".to_owned()
         } else if busy.iter().any(|cwd| Path::new(cwd).starts_with(directory)) {
-            "a local process is using it"
+            "a local process is using it".to_owned()
+        } else if let Some(held) = held(directory) {
+            held
         } else {
             match lookup.assess(directory) {
                 Ok(evidence) => {
                     candidates.push(json!({"path":path,"evidence":evidence}));
                     continue;
                 }
-                Err(reason) => reason,
+                Err(reason) => reason.to_owned(),
             }
         };
         *kept.entry(reason).or_default() += 1;
@@ -131,6 +135,23 @@ fn unbound_worktrees(root: &Path, bound: &BTreeMap<String, Vec<Item>>) -> Vec<St
         .collect();
     paths.sort();
     paths
+}
+
+/// Why `git worktree clean` would refuse the worktree: a git lock or local changes.
+fn held(directory: &Path) -> Option<String> {
+    if let Some(git_dir) = git_text(directory, &["rev-parse", "--absolute-git-dir"]) {
+        if let Ok(reason) = std::fs::read_to_string(Path::new(&git_dir).join("locked")) {
+            let reason = crate::presentation::safe_text(reason.trim());
+            return Some(if reason.is_empty() {
+                "locked".to_owned()
+            } else {
+                format!("locked: {reason}")
+            });
+        }
+    }
+    git_text(directory, &["status", "--porcelain"])
+        .is_some_and(|status| !status.is_empty())
+        .then(|| "uncommitted changes".to_owned())
 }
 
 fn git(directory: &Path, args: &[&str]) -> Option<std::process::Output> {

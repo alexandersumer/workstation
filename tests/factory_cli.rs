@@ -2626,6 +2626,17 @@ fn unbound_worktrees_retire_when_merged_and_stay_when_unsafe() {
     let ahead = add("ahead", &[]);
     git(&ahead, &["commit", "-q", "--allow-empty", "-m", "more"]);
     add("detached", &["--detach"]);
+    let pinned = add("pinned", &[]);
+    git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "pinned",
+            pinned.to_str().unwrap(),
+        ],
+    );
     let held = add("held", &[]);
     record_work(
         &factory,
@@ -2655,5 +2666,72 @@ fn unbound_worktrees_retire_when_merged_and_stay_when_unsafe() {
     assert_eq!(report["kept"]["no pull-request lookup for this remote"], 1);
     assert_eq!(report["kept"]["criterion still open"], 1);
     assert_eq!(report["kept"]["detached HEAD"], 1);
+    assert_eq!(report["kept"]["locked: pinned"], 1);
     assert_eq!(report["kept"]["no own commits"], 1);
+}
+
+#[test]
+fn locked_and_dirty_worktrees_stay_even_when_bound_to_a_settled_criterion() {
+    let factory = Factory::new();
+    let base = factory.path().canonicalize().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let output = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    let repo = base.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let root = base.join(".worktrees");
+    let bind = |name: &str, state: &str| {
+        let dir = root.join(name);
+        git(
+            &repo,
+            &["worktree", "add", "-q", "-b", name, dir.to_str().unwrap()],
+        );
+        record_work(&factory, name, "o/r", "chat:local/1", state, "Link", "1");
+        factory
+            .db()
+            .execute(
+                "UPDATE work SET build_worktree=?2 WHERE key=?1",
+                [name, dir.to_str().unwrap()],
+            )
+            .unwrap();
+        dir
+    };
+    let clean = bind("clean", "verified");
+    let locked = bind("locked", "verified");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "Active rollout",
+            locked.to_str().unwrap(),
+        ],
+    );
+    let tracked = bind("tracked", "canceled");
+    std::fs::write(tracked.join("a"), "1").unwrap();
+    git(&tracked, &["add", "a"]);
+    git(&tracked, &["commit", "-q", "-m", "a"]);
+    std::fs::write(tracked.join("a"), "2").unwrap();
+    let untracked = bind("untracked", "verified");
+    std::fs::write(untracked.join("note"), "work").unwrap();
+    let report = factory.run(&["retire-candidates"]);
+    let paths: Vec<_> = report["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, [clean.to_str().unwrap()]);
+    assert_eq!(report["kept"]["locked: Active rollout"], 1);
+    assert_eq!(report["kept"]["uncommitted changes"], 2);
 }
