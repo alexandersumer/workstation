@@ -2564,21 +2564,47 @@ fn factory_blockers_classify_each_open_pr_from_ci_conflicts_comments_and_approva
     assert_eq!(items[4]["approvals"], 1);
     assert_eq!(items[3]["approvals"], 0);
 
-    // Answered, resolved, deleted and own comments drop out; a reviewer's later
-    // reply and bot comments stay, and the excerpt is cut to 120 characters.
+    // Threads, not comments: answered, resolved, deleted, own and informational ones drop out.
+    // A thread a reviewer answered after the author stays, flagged as a likely confirmation.
     let open = items[2]["unaddressed"].as_array().unwrap();
-    let ids: Vec<u64> = open.iter().map(|c| c["id"].as_u64().unwrap()).collect();
-    assert_eq!(ids, [100, 104, 107, 110]);
-    assert_eq!(open[0]["author"], "Dion");
+    let threads: Vec<u64> = open.iter().map(|c| c["thread"].as_u64().unwrap()).collect();
+    assert_eq!(threads, [100, 102, 107, 124, 127]);
+    let latest: Vec<u64> = open.iter().map(|c| c["id"].as_u64().unwrap()).collect();
+    assert_eq!(latest, [110, 104, 107, 126, 127]);
+    assert_eq!(open[0]["author"], "Reviewer");
     assert!(open[0].get("path").is_none());
     assert_eq!(
         (open[1]["path"].as_str(), open[1]["line"].as_u64()),
         (Some("src/a.ts"), Some(12))
     );
-    assert_eq!(open[1]["thread"], 102);
     assert_eq!(open[2]["author"], "ai-review-bot");
     assert_eq!(open[2]["excerpt"].as_str().unwrap().chars().count(), 120);
-    assert_eq!(open[3]["excerpt"], "Second line");
+    assert_eq!(open[0]["excerpt"], "Second line");
+    // A confirmation after the author's reply still counts, but is marked.
+    assert_eq!(open[3]["confirmation_likely"], true);
+    assert_eq!(open[3]["excerpt"], "Confirmed fixed in abc1234");
+    assert_eq!(open[3]["path"], "src/d.ts");
+    // A reviewer comment the author never answered is a plain blocker.
+    assert_eq!(open[4]["author"], "Dion");
+    assert!(open[4].get("confirmation_likely").is_none());
+    assert!(open[0].get("confirmation_likely").is_none());
+    // The key changes with the blocker set and is stable across reads.
+    let keys: Vec<&str> = items
+        .iter()
+        .map(|i| i["blocker_key"].as_str().unwrap())
+        .collect();
+    assert!(keys.iter().all(|k| k.len() == 16));
+    assert_eq!(
+        keys.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        5
+    );
+    let again = approval_result(
+        api.invocation(&fixture, &commands, &["blockers", "team"])
+            .output()
+            .unwrap(),
+        1,
+    );
+    assert_eq!(again["items"][2]["blocker_key"], items[2]["blocker_key"]);
     assert_eq!(
         items[3]["open_tasks"],
         json!([{"id": 70, "excerpt": "Add the missing test"}])

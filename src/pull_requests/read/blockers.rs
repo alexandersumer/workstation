@@ -7,9 +7,19 @@ use std::collections::BTreeMap;
 use super::super::Client;
 
 const EXCERPT_CHARS: usize = 120;
+/// Authors whose top-level comments are informational, so their threads never block. Matched
+/// case-insensitively on display name or nickname. `ai-review-bot` also posts actionable findings,
+/// so only its decision summary (marked by `ORCHESTRATOR_DECISION`) is informational.
+const INFORMATIONAL_AUTHORS: [&str; 3] = [
+    "bitbucket pipelines",
+    "trust greenlight",
+    "obsidian-owner-bot",
+];
+const REVIEW_BOT: &str = "ai-review-bot";
+const ORCHESTRATOR_DECISION: &str = "[review-orchestrator-decision]";
 const COMMENT_FIELDS: &str = concat!(
     "pagelen=100&fields=next,values.id,values.deleted,values.content.raw,values.user.uuid,",
-    "values.user.display_name,values.parent.id,values.resolution,values.inline.path,",
+    "values.user.display_name,values.user.nickname,values.parent.id,values.resolution,values.inline.path,",
     "values.inline.to,values.inline.from"
 );
 const TASK_FIELDS: &str = "pagelen=100&fields=next,values.id,values.state,values.content.raw";
@@ -94,7 +104,6 @@ fn describe(
             (Vec::new(), json!(error), 0)
         }
     };
-    let unaddressed = unaddressed(&comments, owner);
     let open_tasks: Vec<Value> = tasks
         .iter()
         .filter(|task| task["state"] == "UNRESOLVED")
@@ -108,7 +117,12 @@ fn describe(
             .iter()
             .filter(|p| p.pointer("/user/uuid").and_then(Value::as_str) != Some(owner))
     };
-    let approvals = others().filter(|p| p["approved"] == true).count();
+    let approvers: Vec<&str> = others()
+        .filter(|p| p["approved"] == true)
+        .filter_map(|p| p.pointer("/user/uuid")?.as_str())
+        .collect();
+    let unaddressed = unaddressed(&comments, owner, &approvers);
+    let approvals = approvers.len();
     let changes_requested = others()
         .filter(|p| p["state"] == "changes_requested")
         .count();
@@ -139,10 +153,19 @@ fn describe(
     } else {
         "ready-to-queue"
     };
+    let blocker_key = blocker_key(
+        &head,
+        &unaddressed,
+        &failed_steps,
+        &tasks,
+        conflict,
+        &reports,
+    );
     let item = json!({
         "id": id,
         "repo": repo,
         "head": head,
+        "blocker_key": blocker_key,
         "branch": detail.pointer("/source/branch/name"),
         "queued": listed["queued"],
         "draft": listed["draft"],
@@ -281,8 +304,69 @@ fn excerpt(raw: &Value) -> String {
     )
 }
 
-/// Comments by others in unresolved threads with no later reply by the PR author.
-fn unaddressed(comments: &[Value], author: &str) -> Vec<Value> {
+/// A short stable hash of everything a repair would act on, so a lane can tell whether the
+/// blockers changed since its last run.
+fn blocker_key(
+    head: &str,
+    unaddressed: &[Value],
+    failed_steps: &[Value],
+    tasks: &[Value],
+    conflict: Option<bool>,
+    reports: &[Value],
+) -> String {
+    let mut threads: Vec<String> = unaddressed
+        .iter()
+        .map(|t| t["thread"].to_string())
+        .collect();
+    threads.sort();
+    let mut steps: Vec<String> = failed_steps.iter().map(Value::to_string).collect();
+    steps.sort();
+    let mut open: Vec<String> = tasks
+        .iter()
+        .filter(|task| task["state"] == "UNRESOLVED")
+        .map(|task| task["id"].to_string())
+        .collect();
+    open.sort();
+    let mut findings: Vec<String> = reports
+        .iter()
+        .flat_map(|r| {
+            let title = r["title"].to_string();
+            r["annotations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|a| a["blocking"] == true)
+                .map(move |a| format!("{title}|{}|{}|{}", a["path"], a["line"], a["summary"]))
+        })
+        .collect();
+    findings.sort();
+    let material = format!("{head}\n{threads:?}\n{steps:?}\n{open:?}\n{conflict:?}\n{findings:?}");
+    // FNV-1a: stable across Rust releases, unlike the std hasher.
+    let hash = material.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, byte| {
+        (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+fn informational(root: &Value) -> bool {
+    let name = |field: &str| {
+        root.pointer(field)
+            .and_then(Value::as_str)
+            .map(str::to_lowercase)
+    };
+    let known = |n: Option<String>| n.is_some_and(|n| INFORMATIONAL_AUTHORS.contains(&n.as_str()));
+    known(name("/user/display_name"))
+        || known(name("/user/nickname"))
+        || (name("/user/display_name").as_deref() == Some(REVIEW_BOT)
+            && root["content"]["raw"]
+                .as_str()
+                .is_some_and(|raw| raw.contains(ORCHESTRATOR_DECISION)))
+}
+
+/// One entry per unresolved thread whose newest live comment is not by the PR author or by a
+/// reviewer who has approved, and whose root is not informational. `confirmation_likely` marks a
+/// reply that follows an author reply: the repair worker resolves such threads.
+fn unaddressed(comments: &[Value], author: &str, approvers: &[&str]) -> Vec<Value> {
     let by_id: BTreeMap<u64, &Value> = comments
         .iter()
         .filter_map(|c| Some((c["id"].as_u64()?, c)))
@@ -301,37 +385,77 @@ fn unaddressed(comments: &[Value], author: &str) -> Vec<Value> {
         }
         id
     };
-    let live = |c: &&Value| c["deleted"] != true;
-    let is_author = |c: &Value| c.pointer("/user/uuid").and_then(Value::as_str) == Some(author);
-    // Comment ids grow with creation time, so a larger ID is a later reply.
-    let mut last_reply: BTreeMap<u64, u64> = BTreeMap::new();
-    for c in comments.iter().filter(live).filter(|c| is_author(c)) {
-        let (root, id) = (root_of(c), c["id"].as_u64().unwrap_or_default());
-        let last = last_reply.entry(root).or_default();
-        *last = (*last).max(id);
+    let uuid = |c: &Value| {
+        c.pointer("/user/uuid")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    // Comment ids grow with creation time, so the largest ID in a thread is its latest comment.
+    let mut threads: BTreeMap<u64, Vec<&Value>> = BTreeMap::new();
+    for c in comments.iter().filter(|c| c["deleted"] != true) {
+        threads.entry(root_of(c)).or_default().push(c);
     }
-    comments
-        .iter()
-        .filter(live)
-        .filter(|c| !is_author(c))
-        .filter_map(|c| {
-            let (id, root) = (c["id"].as_u64()?, root_of(c));
-            let resolved = !by_id.get(&root).map_or(&Value::Null, |r| &r["resolution"]).is_null();
-            if resolved || last_reply.get(&root).is_some_and(|last| *last > id) {
+    threads
+        .into_iter()
+        .filter_map(|(root, mut thread)| {
+            thread.sort_by_key(|c| c["id"].as_u64());
+            let latest = *thread.last()?;
+            let root_comment = *by_id.get(&root)?;
+            let by = uuid(latest);
+            let resolved = !root_comment["resolution"].is_null();
+            let settled = by.as_deref() == Some(author)
+                || by.as_deref().is_some_and(|u| approvers.contains(&u));
+            if resolved || settled || informational(root_comment) {
                 return None;
             }
+            let authored_before = thread[..thread.len() - 1]
+                .iter()
+                .any(|c| uuid(c).as_deref() == Some(author));
             let mut item = json!({
-                "id": id,
+                "id": latest["id"],
                 "thread": root,
-                "author": c.pointer("/user/display_name").and_then(Value::as_str).unwrap_or("unknown"),
-                "excerpt": excerpt(&c["content"]["raw"]),
+                "author": latest.pointer("/user/display_name").and_then(Value::as_str).unwrap_or("unknown"),
+                "excerpt": excerpt(&latest["content"]["raw"]),
             });
-            if let Some(path) = c.pointer("/inline/path") {
+            if authored_before && latest.get("parent").is_some_and(|p| !p.is_null()) {
+                item["confirmation_likely"] = json!(true);
+            }
+            if let Some(path) = root_comment.pointer("/inline/path") {
                 item["path"] = path.clone();
-                item["line"] = c.pointer("/inline/to").filter(|v| !v.is_null())
-                    .or_else(|| c.pointer("/inline/from")).cloned().unwrap_or(Value::Null);
+                item["line"] = root_comment.pointer("/inline/to").filter(|v| !v.is_null())
+                    .or_else(|| root_comment.pointer("/inline/from")).cloned().unwrap_or(Value::Null);
             }
             Some(item)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn comment(id: u64, uuid: &str, parent: Option<u64>) -> Value {
+        let mut c = json!({"id": id, "user": {"uuid": uuid, "display_name": uuid}, "content": {"raw": "x"}});
+        if let Some(parent) = parent {
+            c["parent"] = json!({"id": parent});
+        }
+        c
+    }
+
+    #[test]
+    fn a_thread_whose_latest_comment_is_by_an_approver_does_not_block() {
+        let comments = [comment(1, "ann", None), comment(2, "dion", None)];
+        let open = unaddressed(&comments, "me", &["dion"]);
+        assert_eq!(open.len(), 1);
+        assert_eq!(unaddressed(&comments, "me", &[]).len(), 2);
+    }
+
+    #[test]
+    fn the_blocker_key_ignores_order_and_changes_with_the_head() {
+        let threads = |ids: [u64; 2]| ids.map(|t| json!({"thread": t})).to_vec();
+        let key = |head, ids| blocker_key(head, &threads(ids), &[], &[], Some(false), &[]);
+        assert_eq!(key("a", [1, 2]), key("a", [2, 1]));
+        assert_ne!(key("a", [1, 2]), key("b", [1, 2]));
+        assert_ne!(key("a", [1, 2]), key("a", [1, 3]));
+    }
 }
