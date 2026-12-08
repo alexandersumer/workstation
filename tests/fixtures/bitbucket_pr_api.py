@@ -80,6 +80,90 @@ class Api(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         self.route()
 
+    def blockers(self, path, query):
+        """PRs 1-5 under team/one, each blocked (or not) in exactly one way."""
+        authored = "/2.0/workspaces/team/pullrequests/%7Baaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa%7D"
+        collection = base + "team/one/pullrequests"
+        short = lambda n: f"abc000{n}"
+        full = lambda n: short(n) + "0" * 33
+        if path == authored:
+            return self.respond(200, {"values": [
+                {"id": n, "state": "OPEN", "queued": False, "draft": False, "author": me,
+                 "destination": {"repository": {"full_name": "team/one"}}} for n in range(1, 6)]})
+        if path == base + "team/one/pipelines":
+            n = int(query["target.commit.hash"][0][6])
+            result = {1: "FAILED", 2: "SUCCESSFUL", 3: "SUCCESSFUL", 4: "SUCCESSFUL"}.get(n)
+            state = {"name": "COMPLETED", "result": {"name": result}} if result else {"name": "IN_PROGRESS"}
+            older = {"name": "COMPLETED", "result": {"name": "SUCCESSFUL" if n == 1 else "FAILED"}}
+            return self.respond(200, {"values": [
+                {"uuid": "{1111111%d-1111-1111-1111-111111111111}" % n, "build_number": 20 + n, "state": state,
+                 "target": {"commit": {"hash": full(n)}}},
+                {"uuid": "{9999999%d-1111-1111-1111-111111111111}" % n, "build_number": 10 + n, "state": older,
+                 "target": {"commit": {"hash": full(n)}}}]})
+        route = re.fullmatch(re.escape(base) + r"team/one/pipelines/%7B\d{8}-1111-1111-1111-111111111111%7D/steps/", path)
+        if route:
+            failed = {"name": "Unit Tests", "state": {"name": "COMPLETED", "result": {"name": "FAILED"}}}
+            return self.respond(200, {"values": [
+                {"name": "Lint", "state": {"name": "COMPLETED", "result": {"name": "SUCCESSFUL"}}}, failed]})
+        route = re.fullmatch(re.escape(base) + r"team/one/commit/abc000(\d)0{33}/reports(?:/%7B(\w+)%7D/annotations)?", path)
+        if route:
+            n, report = int(route.group(1)), route.group(2)
+            if n == 4:
+                return self.respond(403, {})
+            if report is None:
+                return self.respond(200, {"values": [
+                    {"uuid": "{scan}", "title": "Scanner", "result": "FAILED" if n == 3 else "PASSED"},
+                    {"uuid": "{quiet}", "title": "Quiet", "result": "PASSED"}] if n in {3, 5} else []})
+            if report == "quiet":
+                return self.respond(200, {"values": []})
+            return self.respond(200, {"values": [
+                {"summary": "Out-of-date base image", "path": "Dockerfile", "line": 2, "severity": "MEDIUM", "result": "SKIPPED"},
+                {"summary": "Old\nfinding", "path": "a.ts", "line": 9, "severity": "HIGH", "result": "PASSED"}]
+                + ([{"summary": "Secret in config", "path": "b.ts", "line": 4, "severity": "HIGH"}] if n == 3 else [])})
+        route = re.fullmatch(re.escape(collection) + r"/(\d)(/commits|/comments|/tasks|/mergeability/checks)?", path)
+        if not route:
+            return self.respond(404, {})
+        n, suffix = int(route.group(1)), route.group(2)
+        if suffix is None:
+            return self.respond(200, {"source": {"branch": {"name": f"branch-{n}"}, "commit": {"hash": short(n)}},
+                                      "participants": [
+                                          {"user": me, "approved": True},
+                                          {"user": other, "approved": n == 5, "state": "approved" if n == 5 else None}]})
+        if suffix == "/commits":
+            return self.respond(200, {"values": [{"hash": full(n)}]})
+        if suffix == "/mergeability/checks":
+            git = {"type": "git_mergeability_check", "status": "FAILED" if n == 2 else "PASSED",
+                   "reason": "conflicts" if n == 2 else "clean"}
+            approvals = {"type": "standard_merge_check", "status": "PASSED",
+                         "check": {"kind": "minimum_approvals"}, "requirement": {"minimum_approvals": 1}}
+            return self.respond(200, {"values": [git, approvals]})
+        if suffix == "/tasks":
+            return self.respond(200, {"values": [{"id": 70, "state": "UNRESOLVED", "content": {"raw": "Add the\nmissing test"}},
+                                                 {"id": 71, "state": "RESOLVED", "content": {"raw": "Done"}}] if n == 4 else []})
+        if n != 3:
+            return self.respond(200, {"values": []})
+        def comment(id, user, text, parent=None, deleted=False, resolved=False, inline=None, name=None):
+            result = {"id": id, "user": dict(user, display_name=name or "Reviewer"), "deleted": deleted,
+                      "content": {"raw": text}, "resolution": {"type": "resolved"} if resolved else None}
+            if parent:
+                result["parent"] = {"id": parent}
+            if inline:
+                result["inline"] = inline
+            return result
+        long = "x" * 200
+        return self.respond(200, {"values": [
+            comment(100, other, "Top-level review remark", name="Dion"),
+            comment(101, me, "Looks fine, thanks"),
+            comment(102, other, "Needs a guard here", inline={"path": "src/a.ts", "from": None, "to": 12}),
+            comment(103, me, "Added the guard", parent=102),
+            comment(104, other, "Still racy", parent=102, inline={"path": "src/a.ts", "from": None, "to": 12}),
+            comment(105, other, "Resolved remark", inline={"path": "src/b.ts", "from": 3, "to": None}, resolved=True),
+            comment(106, other, "Deleted remark", deleted=True),
+            comment(107, other, long, name="ai-review-bot"),
+            comment(108, other, "Answered by author", inline={"path": "src/c.ts", "from": None, "to": 1}),
+            comment(109, me, "Fixed", parent=108),
+            comment(110, other, "Second\nline", parent=100)]})
+
     def route(self):
         global truncated_page, cooldown
         credential = self.headers.get("Authorization")
@@ -97,6 +181,8 @@ class Api(http.server.BaseHTTPRequestHandler):
             if mode == "factory_read":
                 return self.respond(200, dict(me, account_id="reviewer-account"))
             return self.respond(200, other if mode == "identity_change" and renewed else me)
+        if mode == "blockers" and self.command == "GET":
+            return self.blockers(path, query)
         if mode == "factory_read" and self.command == "GET":
             collection = base + "team/one/pullrequests"
             authored = "/2.0/workspaces/team/pullrequests/%7Baaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa%7D"

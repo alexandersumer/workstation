@@ -356,9 +356,9 @@ fn test_deep_review_skills_require_portable_managed_reviewer_contract() -> Resul
 }
 
 /// Skills removed from this repository. A leftover mention would send an agent
-/// to a skill that no longer exists.
+/// to a skill that no longer exists. `address-comments` is absent on purpose: it is now a
+/// `workctl pull-request read blockers` value that the docs name.
 const REMOVED_SKILL_NAMES: &[&str] = &[
-    "address-comments",
     "design-review-deep",
     "design-review-solo",
     "fix-failures",

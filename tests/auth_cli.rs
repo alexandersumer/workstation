@@ -2527,6 +2527,91 @@ fn factory_bitbucket_reads_preserve_scope_and_partial_coverage() {
 }
 
 #[test]
+fn factory_blockers_classify_each_open_pr_from_ci_conflicts_comments_and_approvals() {
+    let api = PullRequestApi::new("blockers");
+    let fixture = Fixture::new(json!({"bb_valid":true,"twg_bb_valid":false}));
+    let commands = ["pull-request", "read", "--json"];
+    let output = api
+        .invocation(&fixture, &commands, &["blockers", "team"])
+        .output()
+        .unwrap();
+    // PR 4's Code Insights read is refused: said in its item, the rest still read.
+    let result = approval_result(output, 1);
+    assert_eq!(result["status"], "partial");
+    let items = result["items"].as_array().unwrap();
+    assert!(items[3]["reports_error"].as_str().unwrap().contains("403"));
+    assert_eq!(items[3]["partial"], true);
+    let next: Vec<&str> = items.iter().map(|i| i["next"].as_str().unwrap()).collect();
+    assert_eq!(
+        next,
+        [
+            "fix-ci",
+            "resolve-conflict",
+            "address-comments",
+            "address-comments",
+            "ready-to-queue"
+        ]
+    );
+    // The newest pipeline decides, not an older one for the same commit.
+    assert_eq!(items[0]["ci"], "red");
+    assert_eq!(items[0]["build"], 21);
+    assert_eq!(items[0]["failed_steps"], json!(["Unit Tests"]));
+    assert_eq!(items[0]["head"], "abc0001".to_owned() + &"0".repeat(33));
+    assert_eq!(items[1]["ci"], "green");
+    assert_eq!(items[1]["conflict"], true);
+    assert_eq!(items[2]["conflict"], false);
+    assert_eq!(items[4]["ci"], "running");
+    assert_eq!(items[4]["approvals"], 1);
+    assert_eq!(items[3]["approvals"], 0);
+
+    // Answered, resolved, deleted and own comments drop out; a reviewer's later
+    // reply and bot comments stay, and the excerpt is cut to 120 characters.
+    let open = items[2]["unaddressed"].as_array().unwrap();
+    let ids: Vec<u64> = open.iter().map(|c| c["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, [100, 104, 107, 110]);
+    assert_eq!(open[0]["author"], "Dion");
+    assert!(open[0].get("path").is_none());
+    assert_eq!(
+        (open[1]["path"].as_str(), open[1]["line"].as_u64()),
+        (Some("src/a.ts"), Some(12))
+    );
+    assert_eq!(open[1]["thread"], 102);
+    assert_eq!(open[2]["author"], "ai-review-bot");
+    assert_eq!(open[2]["excerpt"].as_str().unwrap().chars().count(), 120);
+    assert_eq!(open[3]["excerpt"], "Second line");
+    assert_eq!(
+        items[3]["open_tasks"],
+        json!([{"id": 70, "excerpt": "Add the missing test"}])
+    );
+    // A flagged annotation blocks; a skipped one is listed but does not.
+    let reports = items[2]["reports"].as_array().unwrap();
+    assert_eq!(
+        (
+            reports.len(),
+            reports[0]["title"].as_str(),
+            reports[0]["result"].as_str()
+        ),
+        (1, Some("Scanner"), Some("FAILED"))
+    );
+    let findings = reports[0]["annotations"].as_array().unwrap();
+    assert_eq!(findings.len(), 2);
+    assert_eq!(
+        (
+            findings[0]["blocking"].as_bool(),
+            findings[1]["blocking"].as_bool()
+        ),
+        (Some(false), Some(true))
+    );
+    assert_eq!(
+        (findings[1]["path"].as_str(), findings[1]["line"].as_u64()),
+        (Some("b.ts"), Some(4))
+    );
+    assert_eq!(items[4]["reports"][0]["annotations"][0]["blocking"], false);
+    assert_eq!(items[4]["next"], "ready-to-queue");
+    assert!(api.posts().is_empty());
+}
+
+#[test]
 fn print_review_request_e2e_discovers_authored_open_prs_across_all_pages_and_workspaces() {
     let api = PullRequestApi::new("discover_review_requests");
     let fixture = Fixture::new(json!({"bb_valid":true}));

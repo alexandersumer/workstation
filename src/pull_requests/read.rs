@@ -1,4 +1,6 @@
 //! Read-only Bitbucket evidence for factory workers.
+mod blockers;
+
 use super::{check_curl, print_review_request, repository, valid_slug, Client, LogTail, API};
 use crate::{presentation, runtime};
 use serde_json::{json, Value};
@@ -22,6 +24,11 @@ enum Read {
     Identity,
     /// List the authenticated user's open PRs in one workspace, including queued PRs
     Mine {
+        #[arg(value_parser = workspace)]
+        workspace: String,
+    },
+    /// Classify what blocks each of the authenticated user's open PRs in one workspace
+    Blockers {
         #[arg(value_parser = workspace)]
         workspace: String,
     },
@@ -126,6 +133,25 @@ fn open_pr(
     Ok((state == "OPEN" && matches_owner).then(|| (repo.to_ascii_lowercase(), id)))
 }
 
+fn mine(client: &Client, owner: &str, workspace: &str, max_pages: u16) -> (Value, u8) {
+    let uuid = owner.trim_matches(['{', '}']);
+    let endpoint = format!("{API}/workspaces/{workspace}/pullrequests/%7B{uuid}%7D");
+    let mut seen = BTreeSet::new();
+    collection(client, &endpoint, OPEN_QUERY, max_pages, |item| {
+        let key = open_pr(
+            item,
+            |repo| {
+                repository(repo).is_ok()
+                    && repo
+                        .split_once('/')
+                        .is_some_and(|(slug, _)| slug.eq_ignore_ascii_case(workspace))
+            },
+            Some(owner),
+        )?;
+        Ok(key.is_some_and(|key| seen.insert(key)))
+    })
+}
+
 fn read(options: Options) -> Result<(Value, u8), String> {
     let _signals =
         runtime::Signals::install().map_err(|_| "Cannot install cancellation handlers")?;
@@ -138,24 +164,8 @@ fn read(options: Options) -> Result<(Value, u8), String> {
     let max_pages = options.max_pages;
     Ok(match options.command {
         Read::Identity => (json!({"uuid": owner, "account_id": client.account_id}), 0),
-        Read::Mine { workspace } => {
-            let uuid = owner.trim_matches(['{', '}']);
-            let endpoint = format!("{API}/workspaces/{workspace}/pullrequests/%7B{uuid}%7D");
-            let mut seen = BTreeSet::new();
-            collection(&client, &endpoint, OPEN_QUERY, max_pages, |item| {
-                let key = open_pr(
-                    item,
-                    |repo| {
-                        repository(repo).is_ok()
-                            && repo
-                                .split_once('/')
-                                .is_some_and(|(slug, _)| slug.eq_ignore_ascii_case(&workspace))
-                    },
-                    Some(owner),
-                )?;
-                Ok(key.is_some_and(|key| seen.insert(key)))
-            })
-        }
+        Read::Mine { workspace } => mine(&client, owner, &workspace, max_pages),
+        Read::Blockers { workspace } => blockers::read(&client, owner, &workspace, max_pages),
         Read::Open { repository } => {
             let endpoint = format!("{API}/repositories/{repository}/pullrequests");
             let query = format!("{OPEN_QUERY}&sort=-updated_on");
@@ -198,9 +208,8 @@ const FAILURE_LINES: usize = 40;
 const LOG_LINE_BYTES: usize = 400;
 const PIPELINES_DETAILED: usize = 5;
 
-/// Pipelines for a PR's current head, newest first, with the log tail of each failed step.
-fn pipelines(client: &Client, repo: &str, id: u64) -> Result<(Value, u8), String> {
-    let pr: Value = client.request(&format!("{API}/repositories/{repo}/pullrequests/{id}"))?;
+/// The full commit hash of a PR's head, which pipelines filter on.
+fn head_commit(client: &Client, repo: &str, id: u64, pr: &Value) -> Result<String, String> {
     let head = pr
         .pointer("/source/commit/hash")
         .and_then(Value::as_str)
@@ -211,25 +220,42 @@ fn pipelines(client: &Client, repo: &str, id: u64) -> Result<(Value, u8), String
     let commits: Value = client.request(&format!(
         "{API}/repositories/{repo}/pullrequests/{id}/commits?pagelen=1&fields=values.hash"
     ))?;
-    let head = commits
+    Ok(commits
         .pointer("/values/0/hash")
         .and_then(Value::as_str)
         .filter(|hash| hash.len() == 40 && hash.starts_with(&head))
         .ok_or("Bitbucket did not return the head commit of the pull request")?
-        .to_ascii_lowercase();
+        .to_ascii_lowercase())
+}
+
+/// Pipelines of a PR's head commit, newest first, and whether the list is partial.
+fn head_pipelines(
+    client: &Client,
+    repo: &str,
+    id: u64,
+    head: &str,
+) -> Result<(Vec<Value>, bool), String> {
     let endpoint = format!("{API}/repositories/{repo}/pipelines");
     // One page only: Bitbucket's next links for pipelines leave the repository path.
     let page: Value = client.request(&format!(
         "{endpoint}?sort=-created_on&pagelen=100&target.commit.hash={head}"
     ))?;
-    let matching: Vec<Value> = page["values"]
+    let matching = page["values"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|item| pipeline_matches(item, &head, id))
+        .filter(|item| pipeline_matches(item, head, id))
         .cloned()
         .collect();
-    let partial = page["next"].is_string();
+    Ok((matching, page["next"].is_string()))
+}
+
+/// Pipelines for a PR's current head, newest first, with the log tail of each failed step.
+fn pipelines(client: &Client, repo: &str, id: u64) -> Result<(Value, u8), String> {
+    let pr: Value = client.request(&format!("{API}/repositories/{repo}/pullrequests/{id}"))?;
+    let head = head_commit(client, repo, id, &pr)?;
+    let endpoint = format!("{API}/repositories/{repo}/pipelines");
+    let (matching, partial) = head_pipelines(client, repo, id, &head)?;
     let mut listing =
         json!({"status": if partial { "partial" } else { "complete" }, "items": matching});
     let code = u8::from(partial);

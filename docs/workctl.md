@@ -72,7 +72,19 @@ Use `--help` after any command for options and examples. Help and completion
 generation do not access repositories. Git paths default to the current directory;
 use `--` before paths that begin with a dash.
 
-Bitbucket `read` emits JSON. Use `identity`, `mine WORKSPACE` (including queued PRs), `open WORKSPACE/REPO`, or `show WORKSPACE/REPO#ID` (including terminal PRs). For collections, a page budget or a failed later page returns exit 1 with partial results and an error. Use verified items and leave discovery checkpoints pending until coverage is complete.
+Bitbucket `read` emits JSON. Use `identity`, `mine WORKSPACE` (including queued PRs), `blockers WORKSPACE`, `open WORKSPACE/REPO`, or `show WORKSPACE/REPO#ID` (including terminal PRs). For collections, a page budget or a failed later page returns exit 1 with partial results and an error. Use verified items and leave discovery checkpoints pending until coverage is complete.
+
+`blockers WORKSPACE` reads each of your open PRs in the workspace (the `mine` list) and names what blocks it, so a lane does not judge from prose. Each item has `id`, `repo`, `head` (full commit hash), `branch`, `queued`, `draft`, and:
+
+- `ci`: `green`, `red`, `running` or `none`, from the newest pipeline for the head commit, with `build` and the `failed_steps` names. A completed pipeline that did not succeed is `red`.
+- `unaddressed`: comments by anyone but you, bots included, in unresolved threads that are not deleted and have no later reply by you. Each has `id`, `thread`, `author`, a 120-character `excerpt`, and `path` and `line` for inline comments.
+- `open_tasks`: unresolved Bitbucket tasks with `id` and `excerpt`.
+- `reports`: Code Insights reports on the head commit that failed or carry annotations (`title`, `result`, and per annotation `summary`, `path`, `line`, `severity`, `result`, `blocking`). Passed and ignored annotations are dropped; a skipped one is listed with `blocking: false`. `reports_error` holds the reason when Bitbucket refuses the read, and the item is then `partial`.
+- `conflict`: `true` when the mergeability check fails, `false` when it is clean, `null` when Bitbucket reports no such check (for example on a queued PR).
+- `approvals`, `approvals_required` (the repository's minimum-approvals check, else 1) and `changes_requested`.
+- `next`: the first that applies of `fix-ci` (red CI), `resolve-conflict`, `address-comments` (unaddressed comments, open tasks or blocking annotations), `await-approval` (too few approvals or changes requested), else `ready-to-queue`. A `queued` PR is already in the merge queue.
+
+A PR whose evidence cannot be read has an `error` and `next: null`; a page budget or failed later page marks the result `partial` with exit 1, as for the other reads.
 
 ## Authentication
 
