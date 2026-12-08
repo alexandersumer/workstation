@@ -85,7 +85,7 @@ Bitbucket `read` emits JSON. Use `identity`, `mine WORKSPACE` (including queued 
 - `conflict`: `true` when the mergeability check fails, `false` when it is clean, `null` when Bitbucket reports no such check (for example on a queued PR).
 - `approvals`, `approvals_required` (the repository's minimum-approvals check, else 1) and `changes_requested`.
 - `blocker_key`: a 16-hex-digit hash of the head, the sorted unaddressed thread ids, failed step names, open task ids, `conflict` and blocking annotations. It is unchanged while the same things block, so a lane can skip a repair it already started for that key.
-- `next`: the first that applies of `fix-ci` (red CI), `resolve-conflict`, `address-comments` (unaddressed comments, open tasks or blocking annotations), `await-approval` (too few approvals or changes requested), else `ready-to-queue`. A `queued` PR is already in the merge queue.
+- `next`: the first that applies of `fix-ci` (red CI), `resolve-conflict`, `address-comments` (unaddressed comments, open tasks or blocking annotations), `await-ci` (the newest pipeline is still running; a wait, so `blocker_key` keeps its meaning and a later failure changes it through `failed_steps`), `await-approval` (too few approvals or changes requested), else `ready-to-queue` (CI not running, enough approvals, nothing else open). A `queued` PR is already in the merge queue.
 
 A PR whose evidence cannot be read has an `error` and `next: null`; a page budget or failed later page marks the result `partial` with exit 1, as for the other reads.
 

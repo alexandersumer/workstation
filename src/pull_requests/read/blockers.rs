@@ -151,17 +151,12 @@ fn describe(
                 _ => None,
             },
         );
-    let next = if ci == "red" {
-        "fix-ci"
-    } else if conflict == Some(true) {
-        "resolve-conflict"
-    } else if !unaddressed.is_empty() || !open_tasks.is_empty() || open_findings > 0 {
-        "address-comments"
-    } else if (approvals as u64) < required || changes_requested > 0 {
-        "await-approval"
-    } else {
-        "ready-to-queue"
-    };
+    let next = next_step(&Evidence {
+        ci,
+        conflict: conflict == Some(true),
+        comments_open: !unaddressed.is_empty() || !open_tasks.is_empty() || open_findings > 0,
+        approved: approvals as u64 >= required && changes_requested == 0,
+    });
     let blocker_key = blocker_key(
         &head,
         &unaddressed,
@@ -193,6 +188,32 @@ fn describe(
         "partial": partial,
     });
     Ok((item, partial))
+}
+
+/// What decides a PR's `next` value.
+struct Evidence {
+    ci: &'static str,
+    conflict: bool,
+    comments_open: bool,
+    approved: bool,
+}
+
+/// The first blocker that applies. A running CI is a wait, below the blockers that need work, so
+/// a PR is only `ready-to-queue` once nothing is open and its CI is not still running.
+fn next_step(evidence: &Evidence) -> &'static str {
+    if evidence.ci == "red" {
+        "fix-ci"
+    } else if evidence.conflict {
+        "resolve-conflict"
+    } else if evidence.comments_open {
+        "address-comments"
+    } else if evidence.ci == "running" {
+        "await-ci"
+    } else if !evidence.approved {
+        "await-approval"
+    } else {
+        "ready-to-queue"
+    }
 }
 
 /// The state of the newest pipeline for the head commit, with its failed step names.
@@ -488,6 +509,50 @@ mod tests {
         let open = unaddressed(&comments, "me", &["dion"]);
         assert_eq!(open.len(), 1);
         assert_eq!(unaddressed(&comments, "me", &[]).len(), 2);
+    }
+
+    fn evidence(ci: &'static str) -> Evidence {
+        Evidence {
+            ci,
+            conflict: false,
+            comments_open: false,
+            approved: true,
+        }
+    }
+
+    #[test]
+    fn running_ci_with_nothing_else_open_waits_for_ci() {
+        assert_eq!(next_step(&evidence("running")), "await-ci");
+        let unapproved = Evidence {
+            approved: false,
+            ..evidence("running")
+        };
+        assert_eq!(next_step(&unapproved), "await-ci");
+    }
+
+    #[test]
+    fn running_ci_does_not_hide_work_the_author_can_do() {
+        let comments = Evidence {
+            comments_open: true,
+            ..evidence("running")
+        };
+        assert_eq!(next_step(&comments), "address-comments");
+        let conflict = Evidence {
+            conflict: true,
+            ..evidence("running")
+        };
+        assert_eq!(next_step(&conflict), "resolve-conflict");
+        assert_eq!(next_step(&evidence("red")), "fix-ci");
+    }
+
+    #[test]
+    fn green_ci_with_approvals_is_ready_and_without_them_awaits_approval() {
+        assert_eq!(next_step(&evidence("green")), "ready-to-queue");
+        let unapproved = Evidence {
+            approved: false,
+            ..evidence("green")
+        };
+        assert_eq!(next_step(&unapproved), "await-approval");
     }
 
     #[test]

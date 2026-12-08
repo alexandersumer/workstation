@@ -2588,7 +2588,7 @@ fn factory_blockers_classify_each_open_pr_from_ci_conflicts_comments_and_approva
             "resolve-conflict",
             "address-comments",
             "address-comments",
-            "ready-to-queue"
+            "await-ci"
         ]
     );
     // The newest pipeline decides, not an older one for the same commit.
@@ -2672,7 +2672,7 @@ fn factory_blockers_classify_each_open_pr_from_ci_conflicts_comments_and_approva
         (Some("b.ts"), Some(4))
     );
     assert_eq!(items[4]["reports"][0]["annotations"][0]["blocking"], false);
-    assert_eq!(items[4]["next"], "ready-to-queue");
+    assert_eq!(items[4]["next"], "await-ci");
     assert!(api.posts().is_empty());
 }
 
