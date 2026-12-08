@@ -453,6 +453,12 @@ struct Work {
     /// Replacement criterion key or link for canceled work.
     #[arg(long)]
     replacement: Option<String>,
+    /// What a yes answer does, for an ask in the digest. Requires --on-no.
+    #[arg(long, requires = "on_no")]
+    on_yes: Option<String>,
+    /// What a no answer does, for an ask in the digest. Requires --on-yes.
+    #[arg(long, requires = "on_yes")]
+    on_no: Option<String>,
 }
 
 fn name(value: impl ValueEnum) -> String {
@@ -521,7 +527,7 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
     let mut conn = Connection::open(db)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
-    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 5 {
+    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 6 {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
         match version {
@@ -529,8 +535,8 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
                 tx.execute_batch(include_str!("factory/schema.sql"))?;
                 tx.execute("INSERT INTO installed VALUES (?1)", [timestamp])?;
             }
-            1..=4 => {}
-            5 => {
+            1..=5 => {}
+            6 => {
                 tx.commit()?;
                 return Ok(conn);
             }
@@ -548,8 +554,11 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
             }
             tx.execute_batch(include_str!("factory/progress.sql"))?;
         }
-        tx.execute_batch(include_str!("factory/asks.sql"))?;
-        tx.pragma_update(None, "user_version", 5)?;
+        if version < 5 {
+            tx.execute_batch(include_str!("factory/asks.sql"))?;
+        }
+        tx.execute_batch("ALTER TABLE work ADD COLUMN consequence TEXT")?;
+        tx.pragma_update(None, "user_version", 6)?;
         tx.commit()?;
     }
     Ok(conn)
@@ -1290,9 +1299,20 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
             );
         }
     }
+    let consequence = work
+        .on_yes
+        .as_deref()
+        .zip(work.on_no.as_deref())
+        .map(|(yes, no)| {
+            format!(
+                "yes → {}; no → {}; defer → re-asked tomorrow",
+                yes.trim(),
+                no.trim()
+            )
+        });
     tx.execute("INSERT INTO work(key,repo,source,criterion,owner,next_action,capability,due,state,evidence,admitted,updated,baseline,signal,decision,impact,corroboration,
-        repair_started_at,repair_start_evidence,repair_dependency,replacement)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)
+        repair_started_at,repair_start_evidence,repair_dependency,replacement,consequence)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)
         ON CONFLICT(key) DO UPDATE SET criterion=excluded.criterion,owner=excluded.owner,
         next_action=excluded.next_action,capability=excluded.capability,due=excluded.due,state=excluded.state,
         evidence=excluded.evidence,admitted=excluded.admitted,updated=excluded.updated,
@@ -1302,10 +1322,11 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
         corroboration=coalesce(excluded.corroboration,work.corroboration),
         repair_started_at=coalesce(work.repair_started_at,excluded.repair_started_at),
         repair_start_evidence=coalesce(work.repair_start_evidence,excluded.repair_start_evidence),
-        repair_dependency=excluded.repair_dependency,replacement=coalesce(excluded.replacement,work.replacement)",
+        repair_dependency=excluded.repair_dependency,replacement=coalesce(excluded.replacement,work.replacement),
+        consequence=coalesce(excluded.consequence,work.consequence)",
         params![work.key,work.repo,source,work.criterion,work.owner,work.next_action,
             work.capability,work.due,state,work.evidence,admitted,now,work.baseline,work.signal,work.decision,work.impact,work.corroboration,
-            work.first_action.as_ref().map(|_| now),work.first_action,work.dependency,work.replacement])?;
+            work.first_action.as_ref().map(|_| now),work.first_action,work.dependency,work.replacement,consequence])?;
     Ok(json!({"key":work.key,"state":state,"admitted":admitted,"decision":decision}))
 }
 
@@ -1679,6 +1700,20 @@ fn alert(message: &str, items: &[String], total: i64) -> String {
     format!("{message}: {}{tail}", items[..shown].join(", "))
 }
 
+/// A partial run is lane health only when the lane owns no runnable work and the rest waits on people.
+fn blocked_on_people(tx: &Transaction<'_>, lane: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        &format!(
+            "SELECT NOT EXISTS (SELECT 1 FROM work WHERE owner=?1 AND state IN ('ready','active'))
+                AND (EXISTS (SELECT 1 FROM work WHERE {}) OR EXISTS (SELECT 1 FROM work
+                     WHERE owner=?1 AND state IN ('waiting','blocked') AND repair_dependency IS NOT NULL))",
+            progress::OPEN_ASK
+        ),
+        [lane],
+        |row| row.get(0),
+    )?)
+}
+
 fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
     sweep_orphans(tx, now)?;
     let expired = progress::expire_gates(tx, now, None)?;
@@ -1735,6 +1770,7 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
         } else {
             match latest.as_deref() {
                 Some("complete") => "healthy",
+                Some("partial") if blocked_on_people(tx, &lane)? => "healthy",
                 Some(_) => "degraded",
                 None if started.is_some() => "running",
                 None => "starting",
@@ -1816,6 +1852,18 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
         [],
         |row| row.get(0),
     )?;
+    if open_asks > 0 {
+        alerts.push(format!("Blocked on Alexander: {open_asks}"));
+    }
+    let others: u32 = tx.query_row(
+        "SELECT count(*) FROM work WHERE owner<>'alexander' AND state IN ('waiting','blocked')
+         AND repair_dependency IS NOT NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    if others > 0 {
+        alerts.push(format!("Blocked on others: {others}"));
+    }
     Ok(
         json!({"schema_version":1,"gates":gates,"open_asks":open_asks,"expired":expired,"lanes":lanes,"overdue":items,"stale":stale,"unsettled":receipts,"alerts":alerts}),
     )

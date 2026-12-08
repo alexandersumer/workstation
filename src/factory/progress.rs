@@ -447,7 +447,7 @@ pub(super) fn digest(
     let retired = retire_moot_asks(tx, now)?;
     let mut query = tx.prepare(
         "SELECT key,next_action,evidence,original_chat,owner,criterion,
-                (capability='production rollout decision' OR key LIKE '%:rollback-gate:%') FROM factory_queue
+                (capability='production rollout decision' OR key LIKE '%:rollback-gate:%'),consequence FROM factory_queue
          WHERE state IN ('ready','active','waiting','blocked')
            AND (owner='alexander' OR gate_stage='decision')
          ORDER BY (capability='production rollout decision' OR key LIKE '%:rollback-gate:%') DESC,
@@ -463,6 +463,7 @@ pub(super) fn digest(
             row.get::<_, String>(4)?,
             row.get::<_, String>(5)?,
             row.get::<_, bool>(6)?,
+            row.get::<_, Option<String>>(7)?,
         ))
     })?;
     let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -475,7 +476,8 @@ pub(super) fn digest(
     order.sort_by_key(|&i| (!rows[i].6, std::cmp::Reverse(unblocks[i])));
     let mut decisions = Vec::new();
     for index in order {
-        let (key, action, evidence, chat, owner, criterion, _) = std::mem::take(&mut rows[index]);
+        let (key, action, evidence, chat, owner, criterion, _, consequence) =
+            std::mem::take(&mut rows[index]);
         let unblocks = unblocks[index];
         let access_profile = (owner == "alexander")
             .then(|| access::profile(&key))
@@ -490,8 +492,12 @@ pub(super) fn digest(
         let decision_link = link(&key, &evidence, chat.as_deref())
             .or_else(|| access_profile.map(|_| access::RECOVERY_GUIDE.to_owned()));
         if let Some(link) = decision_link {
-            decisions.push(json!({"key":key,"action":action.split_whitespace().collect::<Vec<_>>().join(" "),"link":link,
-                "unblocks":unblocks,"answer":Value::Null,"answer_hint":"one word: yes, no, or defer"}));
+            let action = action.split_whitespace().collect::<Vec<_>>().join(" ");
+            let hint = consequence.unwrap_or_else(|| "one word: yes, no, or defer".into());
+            decisions.push(
+                json!({"key":key,"line":format!("{action} {hint}"),"action":action,"link":link,
+                "unblocks":unblocks,"answer":Value::Null,"answer_hint":hint}),
+            );
         }
         if decisions.len() == 10 {
             break;

@@ -2427,6 +2427,99 @@ fn digest_ranks_by_unblocked_work_and_retires_asks_of_any_kind_with_a_settled_cr
 }
 
 #[test]
+fn a_partial_resume_run_blocked_on_people_is_healthy_and_alerts_the_blockers() {
+    let factory = Factory::new();
+    record_work(
+        &factory,
+        "task-9:ask",
+        "o/r",
+        "alexander",
+        "waiting",
+        "Link",
+        "1",
+    );
+    record_work(&factory, "task-9", "o/r", "resume", "waiting", "Link", "1");
+    let run = factory.start("resume");
+    factory.run(&[
+        "finish",
+        &run,
+        "partial",
+        "--advanced",
+        "0",
+        "--detail",
+        "Waiting on Alexander",
+    ]);
+    let status = factory.run(&["status"]);
+    assert_eq!(lane(&status, "resume")["state"], "healthy");
+    assert_eq!(
+        status["alerts"],
+        json!(["Blocked on Alexander: 1", "Blocked on others: 1"])
+    );
+
+    record_work(&factory, "task-10", "o/r", "resume", "ready", "Link", "1");
+    let status = factory.run(&["status"]);
+    assert_eq!(lane(&status, "resume")["state"], "degraded");
+}
+
+#[test]
+fn digest_decisions_show_each_answer_and_its_consequence_on_one_line() {
+    let factory = Factory::new();
+    for (key, extra) in [
+        (
+            "task-1:ask",
+            vec![
+                "--on-yes",
+                "Merge queues alta#9143",
+                "--on-no",
+                "criterion canceled",
+            ],
+        ),
+        ("task-2:ask", vec![]),
+    ] {
+        let mut args = vec![
+            "put",
+            key,
+            "--repo",
+            "o/r",
+            "--owner",
+            "alexander",
+            "--state",
+            "waiting",
+            "--source",
+            "explicit",
+            "--criterion",
+            "Decide",
+            "--next-action",
+            "Merge alta#9143?",
+            "--capability",
+            "build",
+            "--evidence",
+            "https://example.test/ask",
+            "--due",
+            "1",
+        ];
+        args.extend(extra);
+        factory.run(&args);
+    }
+    let digest = factory.run(&["digest"]);
+    if digest["due"] == false && digest.get("decisions").is_none() {
+        return; // Before 09:00 in Sydney no digest is prepared.
+    }
+    let decisions = digest["decisions"].as_array().unwrap();
+    let find = |key: &str| decisions.iter().find(|d| d["key"] == key).unwrap();
+    let hint = "yes → Merge queues alta#9143; no → criterion canceled; defer → re-asked tomorrow";
+    assert_eq!(find("task-1:ask")["answer_hint"], hint);
+    assert_eq!(
+        find("task-1:ask")["line"],
+        format!("Merge alta#9143? {hint}")
+    );
+    assert_eq!(
+        find("task-2:ask")["answer_hint"],
+        "one word: yes, no, or defer"
+    );
+}
+
+#[test]
 fn worktrees_retire_on_positive_evidence_not_age() {
     let factory = Factory::new();
     let root = factory.path().canonicalize().unwrap().join(".worktrees");
