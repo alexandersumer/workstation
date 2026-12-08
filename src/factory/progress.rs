@@ -653,6 +653,16 @@ pub(super) enum PullRequestState {
     Closed,
 }
 
+/// Review, approval, merge, and task asks end with their PR; deployment and runtime asks do not.
+pub(super) fn ends_with_pr(suffix: &str) -> bool {
+    suffix.starts_with("review-")
+        || suffix.starts_with("approval:")
+        || suffix.starts_with("withdraw-approval:")
+        || suffix == "merge"
+        || suffix.starts_with("merge:")
+        || suffix.starts_with("task:")
+}
+
 pub(super) fn reconcile_pr_asks(
     tx: &Transaction<'_>,
     resource: &str,
@@ -685,13 +695,7 @@ pub(super) fn reconcile_pr_asks(
         let reason = match state {
             PullRequestState::Merged | PullRequestState::Closed => {
                 // Deployment and runtime criteria can outlive their PR.
-                let review = suffix.starts_with("review-")
-                    || suffix.starts_with("approval:")
-                    || suffix.starts_with("withdraw-approval:")
-                    || suffix == "merge"
-                    || suffix.starts_with("merge:")
-                    || suffix.starts_with("task:");
-                review.then_some(match state {
+                ends_with_pr(suffix).then_some(match state {
                     PullRequestState::Merged => AskDisposition::Merged,
                     _ => AskDisposition::Closed,
                 })

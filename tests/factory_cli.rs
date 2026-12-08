@@ -2735,3 +2735,235 @@ fn locked_and_dirty_worktrees_stay_even_when_bound_to_a_settled_criterion() {
     assert_eq!(report["kept"]["locked: Active rollout"], 1);
     assert_eq!(report["kept"]["uncommitted changes"], 2);
 }
+
+/// Asks are swept against pull-request states served from files instead of a provider.
+struct Sweep<'a> {
+    factory: &'a Factory,
+    provider: tempfile::TempDir,
+}
+
+impl<'a> Sweep<'a> {
+    fn new(factory: &'a Factory) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let provider = tempfile::tempdir().unwrap();
+        let reader = provider.path().join("reader");
+        std::fs::write(
+            &reader,
+            "#!/bin/sh\nfor last; do :; done\ncat \"$SWEEP_STATES/$(echo \"$last\" | tr '/#' '__')\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&reader, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self { factory, provider }
+    }
+
+    /// Serve `state` (and a source head) for a Bitbucket pull request `repo#id`.
+    fn serve(&self, pull_request: &str, state: &str, head: &str) {
+        std::fs::write(
+            self.provider
+                .path()
+                .join(pull_request.replace(['/', '#'], "_")),
+            json!({"state":state,"source":{"commit":{"hash":head}}}).to_string(),
+        )
+        .unwrap();
+    }
+
+    /// Record a waiting ask owned by the user, whose next action is `next_action`.
+    fn ask(&self, key: &str, next_action: &str, evidence: &str) {
+        record_work(
+            self.factory,
+            key,
+            "o/r",
+            "alexander",
+            "waiting",
+            "Seen",
+            "1",
+        );
+        self.factory
+            .db()
+            .execute(
+                "UPDATE work SET next_action=?2,evidence=?3 WHERE key=?1",
+                [key, next_action, evidence],
+            )
+            .unwrap();
+    }
+
+    fn run(&self, dry_run: bool) -> Value {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_workctl"));
+        command
+            .args(["--json", "factory", "--workspace"])
+            .arg(self.factory.path())
+            .args(["reconcile-asks", "--sweep"])
+            .env(
+                "WORKCTL_FACTORY_PR_READER",
+                self.provider.path().join("reader"),
+            )
+            .env("SWEEP_STATES", self.provider.path());
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn state(&self, key: &str) -> String {
+        self.factory
+            .db()
+            .query_row("SELECT state FROM work WHERE key=?1", [key], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+}
+
+fn pr_url(repo: &str, id: u32) -> String {
+    format!("https://bitbucket.org/{repo}/pull-requests/{id}")
+}
+
+#[test]
+fn the_sweep_retires_an_ask_only_when_every_pull_request_it_names_is_settled() {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    sweep.serve("ws/a#1", "MERGED", "1111111111111111");
+    sweep.serve("ws/a#2", "DECLINED", "2222222222222222");
+    sweep.serve("ws/a#3", "OPEN", "3333333333333333");
+    sweep.ask(
+        "ask:all-settled",
+        &format!("Approve {} and {}", pr_url("ws/a", 1), pr_url("ws/a", 2)),
+        "Seen",
+    );
+    sweep.ask(
+        "ask:mixed",
+        &format!("Approve {} and {}", pr_url("ws/a", 1), pr_url("ws/a", 3)),
+        "Seen",
+    );
+    sweep.ask("ask:no-pull-request", "Grant SignalFx read access", "Seen");
+    sweep.ask(
+        "ask:link-is-context",
+        "Name the owning team",
+        &format!("Background {}", pr_url("ws/a", 1)),
+    );
+
+    let report = sweep.run(false);
+
+    let retired = report["retired"].as_array().unwrap();
+    assert_eq!(retired.len(), 1, "{report}");
+    assert_eq!(retired[0]["key"], "ask:all-settled");
+    assert_eq!(retired[0]["reason"], "closed");
+    let evidence = retired[0]["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("ws/a/pull-requests/1 merged"),
+        "{evidence}"
+    );
+    assert!(
+        evidence.contains("ws/a/pull-requests/2 closed"),
+        "{evidence}"
+    );
+    assert_eq!(report["kept"], 3);
+    assert_eq!(sweep.state("ask:all-settled"), "canceled");
+    for kept in ["ask:mixed", "ask:no-pull-request", "ask:link-is-context"] {
+        assert_eq!(sweep.state(kept), "waiting", "{kept}");
+    }
+}
+
+#[test]
+fn a_merged_pull_request_retires_its_ask_as_merged() {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    sweep.serve("ws/a#7", "MERGED", "7777777777777777");
+    sweep.ask(
+        "ask:revert",
+        &format!("Approve {}", pr_url("ws/a", 7)),
+        "Seen",
+    );
+
+    let report = sweep.run(false);
+
+    assert_eq!(report["retired"][0]["reason"], "merged");
+    assert_eq!(sweep.state("ask:revert"), "canceled");
+}
+
+#[test]
+fn an_approval_ask_retires_when_the_head_moved_and_stays_while_it_matches() {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    let reviewed = "a".repeat(40);
+    sweep.serve("ws/a#5", "OPEN", &"b".repeat(40));
+    sweep.serve("ws/a#6", "OPEN", &reviewed);
+    for id in [5, 6] {
+        sweep.ask(
+            &format!("pr:bitbucket/ws/a/{id}:approval:{reviewed}"),
+            &format!("Approve {}", pr_url("ws/a", id)),
+            "Seen",
+        );
+    }
+
+    let report = sweep.run(false);
+
+    let retired = report["retired"].as_array().unwrap();
+    assert_eq!(retired.len(), 1, "{report}");
+    assert_eq!(retired[0]["reason"], "head-moved");
+    assert_eq!(
+        sweep.state(&format!("pr:bitbucket/ws/a/5:approval:{reviewed}")),
+        "canceled"
+    );
+    assert_eq!(
+        sweep.state(&format!("pr:bitbucket/ws/a/6:approval:{reviewed}")),
+        "waiting"
+    );
+}
+
+#[test]
+fn a_failed_read_keeps_its_ask_and_does_not_stop_the_sweep() {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    sweep.serve("ws/a#1", "MERGED", "1111111111111111");
+    // No state is served for ws/a#9, so the reader fails.
+    sweep.ask(
+        "ask:unreadable",
+        &format!("Approve {}", pr_url("ws/a", 9)),
+        "Seen",
+    );
+    sweep.ask(
+        "ask:readable-and-unreadable",
+        &format!("Approve {} and {}", pr_url("ws/a", 1), pr_url("ws/a", 9)),
+        "Seen",
+    );
+    sweep.ask(
+        "ask:readable",
+        &format!("Approve {}", pr_url("ws/a", 1)),
+        "Seen",
+    );
+
+    let report = sweep.run(false);
+
+    assert_eq!(report["retired"][0]["key"], "ask:readable");
+    assert_eq!(report["retired"].as_array().unwrap().len(), 1);
+    let keys: Vec<_> = report["unreadable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["ask:readable-and-unreadable", "ask:unreadable"]);
+    assert_eq!(sweep.state("ask:unreadable"), "waiting");
+    assert_eq!(sweep.state("ask:readable-and-unreadable"), "waiting");
+}
+
+#[test]
+fn a_dry_run_reports_the_retirement_without_changing_the_ledger() {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    sweep.serve("ws/a#1", "MERGED", "1111111111111111");
+    sweep.ask(
+        "ask:revert",
+        &format!("Approve {}", pr_url("ws/a", 1)),
+        "Seen",
+    );
+
+    let report = sweep.run(true);
+
+    assert_eq!(report["dry_run"], true);
+    assert_eq!(report["retired"][0]["key"], "ask:revert");
+    assert_eq!(sweep.state("ask:revert"), "waiting");
+}

@@ -3,6 +3,7 @@
 mod access;
 mod cleanup;
 mod progress;
+mod sweep;
 pub(crate) mod watchdog;
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -91,6 +92,15 @@ enum Action {
         evidence: String,
         #[arg(long)]
         run: Option<i64>,
+    },
+    /// Retire asks whose pull requests are all merged or closed, or whose reviewed head moved.
+    ReconcileAsks {
+        /// Read every open ask's pull requests from the provider.
+        #[arg(long, required = true)]
+        sweep: bool,
+        /// Report what would retire without changing the ledger.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Reserve a repository-scoped builder slot for a single work item.
     BuildClaim {
@@ -605,6 +615,9 @@ fn execute(options: Options) -> Result<Value> {
     if let Action::RetireCandidates = options.command {
         // Provider lookups can be slow; never hold the ledger write lock for them.
         return cleanup::retire_candidates(&conn, &options.workspace);
+    }
+    if let Action::ReconcileAsks { dry_run, .. } = options.command {
+        return sweep::run(&mut conn, dry_run);
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // The write lock may take long enough for a claim or deadline to expire.
@@ -1151,6 +1164,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
         Action::Guide
         | Action::Watchdog { .. }
         | Action::Access { .. }
+        | Action::ReconcileAsks { .. }
         | Action::RetireCandidates => {
             unreachable!("handled outside the transaction")
         }
