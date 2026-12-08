@@ -1506,6 +1506,9 @@ fn unattended_intake_requires_policy_measurement_and_capacity() {
         "supply context only",
     );
     factory.run(&["policy", "atlassian/alta", "enabled", "--sources", "ci"]);
+    let mut bare_repo = candidate("ci:bare");
+    bare_repo[3] = "alta";
+    factory.fail(&bare_repo, "WORKSPACE/REPO");
     assert_eq!(
         factory.run(&candidate("ci:one"))["decision"],
         "needs-measurement"

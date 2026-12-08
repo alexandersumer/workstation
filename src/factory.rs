@@ -1260,6 +1260,12 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
         if work.source == Source::Explicit || work.state != State::Candidate {
             return Err("admit requires an external candidate".into());
         }
+        // A bare name such as `alta` never matches a policy row, so it would read as observe-only.
+        if !work.repo.split_once('/').is_some_and(|(workspace, name)| {
+            !workspace.is_empty() && !name.is_empty() && !name.contains('/')
+        }) {
+            return Err("admit needs the provider repository as WORKSPACE/REPO".into());
+        }
         if let Some((_, _, state, admitted, _)) = &existing {
             if state != "candidate" {
                 return Ok(
