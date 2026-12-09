@@ -27,6 +27,7 @@ const REQUIRED_CUSTOM_SKILL_NAMES: &[&str] = &[
     "auth-preflight",
     "browser-use",
     "clean-sessions",
+    "close-observability-gaps",
     "feature-flag-clean-up",
     "clear-merge-blockers",
     "comment-on-pull-request",
