@@ -1742,6 +1742,8 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
     let mut alerts = Vec::new();
     for (lane, default_cadence) in LANES {
         let optional = matches!(lane, Lane::Intake | Lane::Robustness);
+        // GitHub merges run only when a granted repository has a PR, so silence is not a miss.
+        let on_demand = matches!(lane, Lane::MergeGithub);
         let lane = name(lane);
         let cadence = watchdog::cadence(tx, &lane, default_cadence)?;
         let (started, ended, latest, detail, scanned, eligible, advanced) = tx
@@ -1781,7 +1783,7 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
         let stalled = progress::stalled(tx, &lane, now)?;
         let state = if stalled {
             "stalled"
-        } else if now - last_finished.unwrap_or(first_expected) >= 2 * cadence {
+        } else if !on_demand && now - last_finished.unwrap_or(first_expected) >= 2 * cadence {
             "overdue"
         } else if advanced.is_some_and(|count| count > 0) {
             "advancing"

@@ -309,7 +309,6 @@ fn a_completed_pr_task_stays_due_until_provider_readback() {
 fn watchdog_marks_lanes_overdue_after_two_scheduled_intervals() {
     for (key, cadence) in [
         ("merge-bitbucket", 10 * 60),
-        ("merge-github", 10 * 60),
         ("review", 30 * 60),
         ("cleanup", 2 * 60 * 60),
     ] {
@@ -338,6 +337,32 @@ fn watchdog_marks_lanes_overdue_after_two_scheduled_intervals() {
             assert_eq!(lane(&report, key)["state"], expected, "{key}");
         }
     }
+}
+
+#[test]
+fn an_idle_github_merge_lane_is_never_overdue() {
+    let factory = Factory::new();
+    let run = factory.start("merge-github");
+    factory.run(&[
+        "finish",
+        &run,
+        "complete",
+        "--advanced",
+        "0",
+        "--scanned",
+        "0",
+        "--eligible",
+        "0",
+    ]);
+    factory
+        .db()
+        .execute(
+            "UPDATE runs SET started=unixepoch()-86400,ended=unixepoch()-86400 WHERE id=?1",
+            [&run],
+        )
+        .unwrap();
+    let report = factory.run(&["watchdog", "tick"]);
+    assert_eq!(lane(&report, "merge-github")["state"], "healthy");
 }
 
 #[test]
