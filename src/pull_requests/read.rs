@@ -548,6 +548,22 @@ impl BranchLookup {
         }
         Ok(found)
     }
+
+    /// The provider state of one pull request, such as `OPEN` or `MERGED`.
+    pub(crate) fn pull_request_state(&self, repository: &str, id: u64) -> Result<String, String> {
+        if !valid_slug(repository.split('/').next().unwrap_or_default())
+            || repository.matches('/').count() != 1
+        {
+            return Err("repository cannot be queried".into());
+        }
+        let pr: Value = self.0.request(&format!(
+            "{API}/repositories/{repository}/pullrequests/{id}?fields=state"
+        ))?;
+        pr["state"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "Bitbucket returned no pull request state".into())
+    }
 }
 
 pub(crate) fn run(options: Options) -> u8 {

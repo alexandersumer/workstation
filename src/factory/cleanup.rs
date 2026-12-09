@@ -103,6 +103,17 @@ pub(super) fn retire_candidates(conn: &Connection, workspace: &Path) -> Result<V
             "not a linked worktree under the workspace".to_owned()
         } else if busy.iter().any(|cwd| Path::new(cwd).starts_with(directory)) {
             "a local process is using it".to_owned()
+        } else if let Some(lock) = locked(directory) {
+            lock
+        } else if let Some(id) = reviewed_pr(directory) {
+            // A review checkout only ever holds scratch, so its local files go with it.
+            match lookup.review(directory, id) {
+                Ok(evidence) => {
+                    candidates.push(json!({"path":path,"evidence":evidence,"discard_local":true}));
+                    continue;
+                }
+                Err(reason) => reason.to_owned(),
+            }
         } else if let Some(held) = held(directory) {
             held
         } else {
@@ -139,19 +150,40 @@ fn unbound_worktrees(root: &Path, bound: &BTreeMap<String, Vec<Item>>) -> Vec<St
 
 /// Why `git worktree clean` would refuse the worktree: a git lock or local changes.
 fn held(directory: &Path) -> Option<String> {
-    if let Some(git_dir) = git_text(directory, &["rev-parse", "--absolute-git-dir"]) {
-        if let Ok(reason) = std::fs::read_to_string(Path::new(&git_dir).join("locked")) {
-            let reason = crate::presentation::safe_text(reason.trim());
-            return Some(if reason.is_empty() {
-                "locked".to_owned()
-            } else {
-                format!("locked: {reason}")
-            });
-        }
-    }
-    git_text(directory, &["status", "--porcelain"])
-        .is_some_and(|status| !status.is_empty())
-        .then(|| "uncommitted changes".to_owned())
+    locked(directory).or_else(|| {
+        git_text(directory, &["status", "--porcelain"])
+            .is_some_and(|status| !status.is_empty())
+            .then(|| "uncommitted changes".to_owned())
+    })
+}
+
+fn locked(directory: &Path) -> Option<String> {
+    let git_dir = git_text(directory, &["rev-parse", "--absolute-git-dir"])?;
+    let reason = std::fs::read_to_string(Path::new(&git_dir).join("locked")).ok()?;
+    let reason = crate::presentation::safe_text(reason.trim());
+    Some(if reason.is_empty() {
+        "locked".to_owned()
+    } else {
+        format!("locked: {reason}")
+    })
+}
+
+/// The pull request a Review lane checkout (`<repo>-review-<id>`, detached HEAD) was made for.
+fn reviewed_pr(directory: &Path) -> Option<u64> {
+    let name = directory.file_name()?.to_str()?;
+    let id = review_id(name)?;
+    git_text(directory, &["symbolic-ref", "-q", "HEAD"])
+        .is_none()
+        .then_some(id)
+}
+
+fn review_id(name: &str) -> Option<u64> {
+    let (_, id) = name.rsplit_once("-review-")?;
+    id.bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| id.parse().ok())
+        .flatten()
+        .filter(|id| *id > 0)
 }
 
 fn git(directory: &Path, args: &[&str]) -> Option<std::process::Output> {
@@ -273,6 +305,29 @@ impl Lookup {
         }
     }
 
+    /// Positive evidence that a review checkout's pull request is settled.
+    fn review(&mut self, directory: &Path, id: u64) -> std::result::Result<String, &'static str> {
+        let Some(repository) = git_text(directory, &["remote", "get-url", "origin"])
+            .as_deref()
+            .and_then(bitbucket_repository)
+        else {
+            return Err("no pull-request lookup for this remote");
+        };
+        let client = self
+            .client
+            .get_or_insert_with(BranchLookup::connect)
+            .as_ref()
+            .map_err(Clone::clone);
+        match client.and_then(|client| client.pull_request_state(&repository, id)) {
+            Err(error) => Err(self.failed(&error)),
+            Ok(state) if state == "OPEN" => Err("review of an open pull request"),
+            Ok(state) => Ok(format!(
+                "reviewed pull request {repository}/{id} is {}",
+                state.to_lowercase()
+            )),
+        }
+    }
+
     fn failed(&mut self, error: &str) -> &'static str {
         if self.errors.len() < 5 {
             self.errors.insert(crate::presentation::safe_text(error));
@@ -283,7 +338,21 @@ impl Lookup {
 
 #[cfg(test)]
 mod tests {
-    use super::bitbucket_repository;
+    use super::{bitbucket_repository, review_id};
+
+    #[test]
+    fn review_checkouts_name_their_pull_request() {
+        assert_eq!(review_id("alta-review-9378"), Some(9378));
+        assert_eq!(review_id("alta-contrib-review-6911"), Some(6911));
+        for name in [
+            "alta-review-9378-fix",
+            "alta-review-",
+            "alta-review-0",
+            "alta-fix",
+        ] {
+            assert_eq!(review_id(name), None, "{name}");
+        }
+    }
 
     #[test]
     fn bitbucket_remotes_name_their_repository() {
