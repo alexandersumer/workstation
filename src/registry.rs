@@ -26,6 +26,7 @@ const DUPLICATED_PROOF_POLICY_PATTERNS: &[&str] = &[
 const REQUIRED_CUSTOM_SKILL_NAMES: &[&str] = &[
     "auth-preflight",
     "browser-use",
+    "clean-sessions",
     "feature-flag-clean-up",
     "clear-merge-blockers",
     "comment-on-pull-request",
