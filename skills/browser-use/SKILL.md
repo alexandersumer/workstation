@@ -5,6 +5,6 @@ description: Complete browser tasks and live UI verification in ChatGPT, Codex, 
 
 Read the reference for the host running the chat ([ChatGPT and Codex](references/chatgpt-codex.md) or [Claude](references/claude.md)). Follow the browser tool's current instructions for setup, interaction, tab cleanup, and handoff.
 
-Use the user's configured browser and profile for signed-in work, including browser steps you choose during another task. When the host's browser extension is unavailable, make the step one ask; never drive the browser another way. Verify the signed-in account separately. Reuse the task's tabs or open a dedicated tab and preserve other sessions' tabs.
+Use the user's configured browser and profile for signed-in work, including browser steps you choose during another task. When the host's browser extension is unavailable, make the step one ask or a handoff to a host whose extension works; never drive the browser another way. Verify the signed-in account separately. Reuse the task's tabs or open a dedicated tab and preserve other sessions' tabs.
 
 Verify the requested outcome on the live page. Check whether uncertain submissions took effect before retrying. Ask for the specific manual step only when the live tool or page requires it, and continue independent work when possible.

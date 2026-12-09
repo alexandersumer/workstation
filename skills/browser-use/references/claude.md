@@ -1,11 +1,20 @@
 # Claude
 
-Claude in Chrome is the only route to the signed-in Chrome Work profile, and it is disabled by organization policy. While its tools are reported as unavailable, there is no signed-in browser in Claude.
+Claude in Chrome is the only route to the signed-in Chrome Work profile. Organization policy decides per session whether it loads, and a blocked session cannot unblock itself.
 
-## Signed-in steps
+## Check once per session
+
+The session is blocked when it reports `claude-in-chrome` as disabled by organization policy (`POLICY_BLOCKED`) or `ToolSearch` finds no `mcp__claude-in-chrome__*` tools. The cached policy confirms it: `allow_claude_browser_extension` is `false` in `~/.claude/policy-limits.json`. Treat the result as fixed for the session. Retrying, reconnecting, or reinstalling the extension does not help, and a new session changes nothing until the organization changes its policy.
+
+This is an explicit org restriction, not ZDR: `compliance_taints` in the same file is empty. It worked on 2026-11-26 and 2026-11-27, before the policy took effect, and every session since 2026-12-07 reports it blocked.
+
+## Signed-in steps while blocked
 
 1. Get the data through an authenticated CLI or API first: `twg`, `bb`, `gh`, `workctl`, ops-sherpa for Splunk, or the service's own API.
-2. If only the browser can do it, make one ask with the exact URL, the action, and what to paste back. Then continue independent work.
+2. If only the browser can do it and it is one step, make one ask with the exact URL, the action, and what to paste back.
+3. For several browser steps, write a self-contained handoff prompt for ChatGPT or Codex, whose browser extension reaches the Work profile. Include the goal, URLs, steps, what success looks like on the live page, and what to report back.
+
+Then continue independent work.
 
 Never substitute another route to Chrome. That rules out AppleScript, `osascript`, System Events, `open -a "Google Chrome"`, and the Chrome DevTools MCP, which launches a separate Chrome profile that isn't signed in. It also rules out attaching DevTools to the Work profile with `--autoConnect`, `--browser-url`, or remote debugging, which would bypass the policy. These take over the user's screen and still lack the Work session.
 
@@ -14,6 +23,9 @@ Never substitute another route to Chrome. That rules out AppleScript, `osascript
 - To read a public page, use the `web-fetch` agent.
 - For localhost UI and public pages that need interaction, use the app's Browser pane (`mcp__Claude_Browser__preview_*`). It has no Work session.
 
-## When Claude in Chrome is enabled again
+## When the session loads Claude in Chrome
 
-Load its tools and use the Work profile in a named task tab. Verify the signed-in account before acting.
+Load its tools and use the Work profile in this session's tab group. Verify the signed-in account before acting.
+
+- Tools can target only tabs in this session's group. When a tab is "not in Claude's tab group" or the session "has no tab group", open a new tab in the group instead of reusing tab IDs from earlier sessions or summaries.
+- When an element reference is gone or the accessibility tree is empty, take a fresh snapshot after the page settles before acting.
