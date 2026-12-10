@@ -18,10 +18,16 @@ Then continue independent work.
 
 Never substitute another route to Chrome. That rules out AppleScript, `osascript`, System Events, `open -a "Google Chrome"`, and the Chrome DevTools MCP, which launches a separate Chrome profile that isn't signed in. It also rules out attaching DevTools to the Work profile with `--autoConnect`, `--browser-url`, or remote debugging, which would bypass the policy. These take over the user's screen and still lack the Work session.
 
+## The app's built-in browser
+
+The Browser pane (`mcp__Claude_Browser__preview_*`) is a separate route, controlled by the organization's Built-in browser capability rather than the Claude in Chrome policy. Here it is limited to localhost: `preview_start` on an external URL returns "cannot open or act on external (non-localhost) sites in the preview — disabled by the user's organization administrator" (2026-12-10). Treat that as fixed for the session and don't retry.
+
+If a session's first external `preview_start` succeeds, the capability has changed: use the pane for signed-in steps, with the user signing in once in the pane when the site asks, and verify the account before acting.
+
 ## Pages that need no sign-in
 
 - To read a public page, use the `web-fetch` agent.
-- For localhost UI and public pages that need interaction, use the app's Browser pane (`mcp__Claude_Browser__preview_*`). It has no Work session.
+- For localhost UI, use the Browser pane. It has no Work session.
 
 ## When the session loads Claude in Chrome
 
