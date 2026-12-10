@@ -176,7 +176,7 @@ Read `status` for advances, stalled lanes, coverage, missed intervals, due gates
 
 The overdue list includes repairs that miss their next action or reach the next merge interval without a first action or a named dependency. The run receipt is the history for routine scans; update a criterion only when its decision, outcome, or next action changes. Preserve watermarks and unresolved work when coverage is partial.
 
-The macOS watchdog reports independently of the agent host. Preview with `watchdog plist` and install with `watchdog install --apply`. It notifies once per alert when a run fails or is missed, eligible work becomes overdue, or a write needs readback; `watchdog notifications off|on` mutes or restores banners.
+The macOS watchdog reports independently of the agent host. Preview with `watchdog plist` and install with `watchdog install --apply`. It notifies once per alert when a run fails or is missed, eligible work becomes overdue, a write needs readback, or the workspace volume drops below 50 GB or 10 GB free; `watchdog notifications off|on` mutes or restores banners.
 
 The helpers are `scripts/software-factory/resume-intake.py` for Start priority work and Resume, `scripts/software-factory/robustness-scan.py` for Robustness, `budget.py` for the budget mode, and `codex-handoff.py` for migrating Codex threads. Pass `--workspace` before the subcommand where the helper takes one. Reliability settings live in `.artifacts/software-factory/reliability/scope.json`.
 

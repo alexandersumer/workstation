@@ -608,6 +608,14 @@ impl Session<'_> {
             .map(|s| s.trim_end_matches('\n').to_owned())
             .map_err(|_| "non-UTF-8 Git reference".into())
     }
+    // Name the bare evidence store explicitly: callers may set safe.bareRepository=explicit.
+    fn evidence_text(&self, store: &Path, args: &[&str]) -> Result<String, String> {
+        let mut full = vec![OsStr::new("--git-dir"), store.as_os_str()];
+        full.extend(args.iter().map(OsStr::new));
+        String::from_utf8(self.call(store, &full)?)
+            .map(|s| s.trim_end_matches('\n').to_owned())
+            .map_err(|_| "non-UTF-8 Git reference".into())
+    }
     fn list(&self, path: &Path) -> Result<Vec<Registration>, String> {
         registrations(&self.probe(path, &["worktree", "list", "--porcelain", "-z"])?)
     }
@@ -828,17 +836,19 @@ impl Session<'_> {
                 mapping.as_os_str(),
             ]);
             self.call(&c.primary, &preferred)?;
-            if self.text(evidence.path(), &walk)?.is_empty() {
+            if self.evidence_text(evidence.path(), &walk)?.is_empty() {
                 return Ok(());
             }
-            if self.text(evidence.path(), &["rev-parse", "--is-shallow-repository"])? != "true" {
+            if self.evidence_text(evidence.path(), &["rev-parse", "--is-shallow-repository"])?
+                != "true"
+            {
                 fetch.retain(|arg| *arg != OsStr::new("--unshallow"));
             }
         }
         fetch.extend([OsStr::new("--"), OsStr::new(remote_name)]);
         // Preserve relative URL resolution by retaining the primary working directory.
         self.call(&c.primary, &fetch)?;
-        let tips = self.text(
+        let tips = self.evidence_text(
             evidence.path(),
             &[
                 "for-each-ref",
@@ -850,9 +860,11 @@ impl Session<'_> {
         if tips.is_empty() {
             return Err("remote has no published heads or tags".into());
         }
-        let unpublished = self.text(evidence.path(), &walk)?;
+        let unpublished = self.evidence_text(evidence.path(), &walk)?;
         if !unpublished.is_empty() {
-            if self.text(evidence.path(), &["rev-parse", "--is-shallow-repository"])? == "true" {
+            if self.evidence_text(evidence.path(), &["rev-parse", "--is-shallow-repository"])?
+                == "true"
+            {
                 return Err("publication not proven with shallow history; push unpublished work or deepen history before cleanup".into());
             }
             return Err(format!(

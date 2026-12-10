@@ -504,6 +504,21 @@ fn remote_evidence_rejects_unpublished_and_deleted_remote_branches() {
     f.unchanged();
 }
 #[test]
+fn remote_evidence_works_when_callers_restrict_bare_repository_discovery() {
+    let f = Fixture::new();
+    git(&f.worktree, &["push", "origin", "feature"]);
+    let out = f
+        .command(&["--apply"])
+        .env("GIT_CONFIG_PARAMETERS", "'safe.bareRepository=explicit'")
+        .arg(&f.worktree)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let r: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["results"][0]["status"], "removed", "{r}");
+    assert!(!f.worktree.exists());
+}
+#[test]
 fn detached_head_is_checked_against_current_publication() {
     let f = Fixture::new();
     git(&f.worktree, &["checkout", "--detach"]);

@@ -9,6 +9,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub(crate) const LABEL: &str = "io.github.alexandersumer.workctl.software-factory";
+/// Free-space floors for the workspace volume; each crossing notifies once.
+const DISK_FLOORS: [(u128, &str); 2] = [
+    (10_000_000_000, "Disk nearly full: under 10 GB free"),
+    (50_000_000_000, "Disk space low: under 50 GB free"),
+];
 const APPLESCRIPT: &str = r#"on run argv
     display notification (item 1 of argv) with title "Software factory"
 end run"#;
@@ -126,7 +131,13 @@ pub(crate) fn installed_agent(home: &Path) -> Result<Option<PathBuf>> {
 pub(super) fn run(workspace: &Path, command: Action, now: i64) -> Result<Value> {
     let workspace = workspace.canonicalize()?;
     match command {
-        Action::Tick { notify } => tick(&workspace, notify, now, send_notification),
+        Action::Tick { notify } => tick(
+            &workspace,
+            notify,
+            now,
+            crate::storage::available(&workspace),
+            send_notification,
+        ),
         Action::Cadence { lane, seconds } => {
             let conn = open(&workspace, now)?;
             let lane = name(lane);
@@ -196,11 +207,13 @@ fn tick(
     workspace: &Path,
     notify: bool,
     now: i64,
+    free_bytes: Option<u128>,
     send: impl FnOnce(&str) -> Result<()>,
 ) -> Result<Value> {
     let mut conn = open(workspace, now)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let report = status(&tx, now)?;
+    let mut report = status(&tx, now)?;
+    report["disk_free_bytes"] = json!(free_bytes.map(|bytes| bytes as u64));
     if notify && notifications_enabled(&tx)? {
         let alerts = desktop_alerts(&report);
         let previous: Option<String> = tx
@@ -256,6 +269,14 @@ fn desktop_alerts(report: &Value) -> Vec<String> {
         .is_some_and(|items| !items.is_empty())
     {
         alerts.push("Factory writes need readback".into());
+    }
+    if let Some(free) = report["disk_free_bytes"].as_u64() {
+        if let Some((_, alert)) = DISK_FLOORS
+            .iter()
+            .find(|(floor, _)| (free as u128) < *floor)
+        {
+            alerts.push((*alert).into());
+        }
     }
     alerts
 }
@@ -360,8 +381,16 @@ mod tests {
     }
 
     fn tick_with_notice(workspace: &Path, now: i64) -> (Value, Option<String>) {
+        tick_with_free_space(workspace, now, None)
+    }
+
+    fn tick_with_free_space(
+        workspace: &Path,
+        now: i64,
+        free_bytes: Option<u128>,
+    ) -> (Value, Option<String>) {
         let mut notice = None;
-        let report = tick(workspace, true, now, |message| {
+        let report = tick(workspace, true, now, free_bytes, |message| {
             notice = Some(message.to_owned());
             Ok(())
         })
@@ -402,6 +431,41 @@ mod tests {
     }
 
     #[test]
+    fn low_disk_space_notifies_once_per_floor_crossed() {
+        let workspace = tempfile::tempdir().unwrap();
+        let now = 10_000;
+        open(workspace.path(), now).unwrap();
+        let gb = 1_000_000_000;
+        let (report, notice) = tick_with_free_space(workspace.path(), now, Some(200 * gb));
+        assert_eq!(report["disk_free_bytes"], 200 * gb as u64);
+        assert!(notice.is_none());
+        assert_eq!(
+            tick_with_free_space(workspace.path(), now, Some(40 * gb))
+                .1
+                .as_deref(),
+            Some("Disk space low: under 50 GB free")
+        );
+        assert!(tick_with_free_space(workspace.path(), now, Some(30 * gb))
+            .1
+            .is_none());
+        assert_eq!(
+            tick_with_free_space(workspace.path(), now, Some(gb))
+                .1
+                .as_deref(),
+            Some("Disk nearly full: under 10 GB free")
+        );
+        assert!(tick_with_free_space(workspace.path(), now, Some(200 * gb))
+            .1
+            .is_none());
+        assert_eq!(
+            tick_with_free_space(workspace.path(), now, Some(40 * gb))
+                .1
+                .as_deref(),
+            Some("Disk space low: under 50 GB free")
+        );
+    }
+
+    #[test]
     fn partial_scans_stay_visible_and_failed_or_missed_runs_notify_once() {
         let workspace = tempfile::tempdir().unwrap();
         let now = 10_000;
@@ -422,7 +486,10 @@ mod tests {
 
         conn.execute("UPDATE runs SET outcome='failed'", [])
             .unwrap();
-        assert!(tick(workspace.path(), true, now, |_| Err("send failed".into())).is_err());
+        assert!(tick(workspace.path(), true, now, None, |_| Err(
+            "send failed".into()
+        ))
+        .is_err());
         assert_eq!(
             tick_with_notice(workspace.path(), now).1.as_deref(),
             Some("review: last run failed")
