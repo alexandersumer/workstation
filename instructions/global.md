@@ -46,6 +46,7 @@ Names are for teammates who lack your context. Apply this to session titles and 
 - Get the hard-to-change decisions right up front (data models, contracts, boundaries, ownership), designed for where the system is heading. Everything else gets only what the current goal needs.
 - Test a design against the code before adopting it. Being raised in a meeting or written in an existing plan is not a reason to keep it.
 - Keep PRs small and single-purpose. Prefer removing code to adding it, and flag any PR that adds complexity. New scope becomes a named follow-up.
+- Never commit to someone else's PR or branch, or base a PR on one. Open your own PR against main.
 - Match the surrounding code's structure, naming, and comment density. Tests check behavior, not implementation details.
 
 ## Verification
