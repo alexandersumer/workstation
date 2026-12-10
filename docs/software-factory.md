@@ -17,7 +17,7 @@ Session tools:
 
 A Claude session owner is `chat:claude/LOCAL_SESSION_ID`, and its link is `claude://claude.ai/epitaxy/LOCAL_SESSION_ID`. Legacy `chat:local/CODEX_THREAD` owners stay valid until migrated. The project driver that takes over a Codex thread's work re-`put`s each open criterion with its own owner and keeps the key, evidence, and progress. `python3 -I scripts/software-factory/codex-handoff.py THREAD_ID…` summarizes a thread's request, latest turns, and open work read-only.
 
-Claude in Chrome is disabled by organization policy, and no other browser, profile, or automation route (AppleScript, Chrome DevTools) may stand in for the Chrome Work profile. Prefer an authenticated CLI or API; a step that needs a signed-in browser becomes a single user ask with the exact page and action.
+Claude in Chrome is disabled by organization policy, and no other browser, profile, or automation route (AppleScript, Chrome DevTools) may stand in for the Chrome Work profile. Prefer an authenticated CLI or API; a step that needs a signed-in browser becomes a single user ask with the exact page and action. The Codex Factory Browser automation runs the `browser` lane every 30 minutes: it works open asks that need only a signed-in page (Risk Mitigation forms and reruns, UI-only reruns, sign-in reads) and closes each as verified after reading the result back; Claude lanes keep code, comments, and merges.
 
 ## Budget
 

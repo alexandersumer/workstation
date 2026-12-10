@@ -740,8 +740,8 @@ fn a_destination_change_reopens_conflict_repair_without_releasing_the_merge_hold
 }
 
 #[test]
-fn intake_and_robustness_join_the_watchdog_when_they_start() {
-    for (key, cadence) in [("intake", 60 * 60), ("robustness", 900)] {
+fn optional_lanes_join_the_watchdog_when_they_start() {
+    for (key, cadence) in [("intake", 60 * 60), ("robustness", 900), ("browser", 1800)] {
         let factory = Factory::new();
         let initial = factory.run(&["status"]);
         assert!(initial["lanes"]
