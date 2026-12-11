@@ -271,6 +271,8 @@ fn test_delivery_skills_keep_working_until_done() -> Result<()> {
                 "credential renewal, browser sign-in, and MFA prompts",
                 "Never re-ask or re-check an unchanged blocker",
                 "do it in this turn instead of reporting it",
+                "A merged PR or green CI is a step, not done",
+                "through the real entry point",
             ],
         ),
     ];
