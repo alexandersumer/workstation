@@ -124,6 +124,9 @@ fn a_second_begin_reuses_the_open_run_within_one_cadence() {
     assert!(first.get("reused").is_none());
     let other = factory.run(&["begin", "resume"]);
     assert_ne!(other["run"], first["run"]);
+    factory.fail(&["begin", "review", "--exclusive"], "lane busy");
+    let exclusive = factory.run(&["begin", "rollout", "--exclusive"]);
+    assert!(exclusive.get("reused").is_none());
 }
 
 #[test]
@@ -1302,17 +1305,7 @@ fn dispatch_receipt_links_the_assigned_work_and_both_turns() {
     assert_eq!(dispatch["expected"], "previous-turn");
     assert_eq!(dispatch["prior"], "delivery-turn");
     assert_eq!(dispatch["target"], key);
-    assert!(dispatch["first_action_at"].is_null());
-    assert_eq!(factory.run(&["run-progress", &run])["advanced"], 0);
-    factory.fail(
-        &[
-            "dispatch-start",
-            &receipt,
-            "--evidence",
-            "Git push succeeded",
-        ],
-        "criterion before acknowledging",
-    );
+    assert_eq!(factory.run(&["run-progress", &run])["advanced"], 1);
     factory.run(&[
         "finish",
         &run,
@@ -1322,35 +1315,8 @@ fn dispatch_receipt_links_the_assigned_work_and_both_turns() {
         "--eligible",
         "1",
         "--advanced",
-        "0",
+        "1",
     ]);
-    record_work(
-        &factory,
-        key,
-        "workspace/repository",
-        chat,
-        "active",
-        "Git push succeeded",
-        "0",
-    );
-    assert_eq!(
-        factory.run(&[
-            "dispatch-start",
-            &receipt,
-            "--evidence",
-            "Git push succeeded"
-        ])["recorded"],
-        true
-    );
-    assert_eq!(
-        factory.run(&[
-            "dispatch-start",
-            &receipt,
-            "--evidence",
-            "Git push succeeded"
-        ])["recorded"],
-        false
-    );
     assert_eq!(lane(&factory.run(&["status"]), "resume")["advanced"], 1);
     let due = factory.run(&["list", "--owner-prefix", "chat:", "--due"]);
     assert_eq!(due["items"][0]["key"], key);

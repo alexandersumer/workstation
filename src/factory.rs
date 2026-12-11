@@ -31,7 +31,12 @@ enum Action {
     /// Read the shared factory worker instructions.
     Guide,
     /// Open a run receipt before inspecting a scheduled queue.
-    Begin { lane: Lane },
+    Begin {
+        lane: Lane,
+        /// Refuse instead of sharing a run that another execution opened within one cadence.
+        #[arg(long)]
+        exclusive: bool,
+    },
     /// Record the actual coverage and outcome of a queue scan.
     Finish {
         run: i64,
@@ -52,12 +57,6 @@ enum Action {
         run: i64,
         key: String,
         kind: progress::AdvanceKind,
-        #[arg(long)]
-        evidence: String,
-    },
-    /// Acknowledge the first engineering action after an applied work dispatch.
-    DispatchStart {
-        receipt: i64,
         #[arg(long)]
         evidence: String,
     },
@@ -646,7 +645,7 @@ fn execute(options: Options) -> Result<Value> {
 
 fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> Result<Value> {
     match command {
-        Action::Begin { lane } => {
+        Action::Begin { lane, exclusive } => {
             let merge = matches!(lane, Lane::MergeBitbucket | Lane::MergeGithub);
             let default_cadence = LANES
                 .iter()
@@ -663,6 +662,13 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                 )
                 .optional()?;
             let reused = open.filter(|(_, started)| now - started < cadence);
+            if let (true, Some((id, started))) = (exclusive, reused) {
+                return Err(format!(
+                    "lane busy: run {id} started {}s ago and is still open; let it finish",
+                    now - started
+                )
+                .into());
+            }
             let id = if let Some((id, _)) = reused {
                 id
             } else {
@@ -760,9 +766,6 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             kind,
             evidence,
         } => progress::advance(tx, run, &key, kind, &evidence, now),
-        Action::DispatchStart { receipt, evidence } => {
-            progress::dispatch_start(tx, receipt, &evidence, now)
-        }
         Action::RenewGate { key, evidence } => progress::renew_gate(tx, &key, &evidence, now),
         Action::RouteGate { key, original_chat } => {
             progress::route_gate(tx, &key, original_chat, now)
@@ -1072,7 +1075,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             let receipt = tx.last_insert_rowid();
             let mut prepared = json!({"receipt":receipt,"resource":resource});
             if let Some(message) = handoff {
-                prepared["message"] = json!(format!("{message}\n\nAfter the first command, edit, test, push, or verified write advances the criterion, update the criterion with the result and run factory dispatch-start {receipt} --evidence with that first result."));
+                prepared["message"] = json!(message);
             }
             Ok(prepared)
         }
@@ -1170,6 +1173,9 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                     "UPDATE receipts SET result=?2,resolved=?3,evidence=?4,prior=coalesce(?5,prior) WHERE id=?1",
                     params![receipt, result, now, evidence, destination_turn],
                 )?;
+                if chat_dispatch && digest_day.is_none() && result == "applied" {
+                    progress::count_dispatch(tx, receipt, &evidence, now)?;
+                }
                 if let Some(day) = digest_day.filter(|_| result == "applied") {
                     tx.execute(
                         "UPDATE digests SET delivered=?2,evidence=?3 WHERE day=?1 AND delivered IS NULL",

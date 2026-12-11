@@ -106,69 +106,30 @@ pub(super) fn count(tx: &Transaction<'_>, run: i64) -> Result<Value> {
     Ok(json!({"run":run,"advanced":advanced}))
 }
 
-pub(super) fn dispatch_start(
+/// A confirmed delivery to the owning chat advances the run that dispatched it.
+pub(super) fn count_dispatch(
     tx: &Transaction<'_>,
     receipt: i64,
     evidence: &str,
     now: i64,
-) -> Result<Value> {
-    required(evidence, 1200)?;
-    let (key, run, existing): (String, Option<i64>, Option<String>) = tx
+) -> Result<()> {
+    let target: Option<(String, i64)> = tx
         .query_row(
-            "SELECT target,factory_run,first_action FROM receipts
-             WHERE id=?1 AND action='dispatch' AND resource GLOB 'chat:*'
-               AND result='applied' AND target IS NOT NULL AND prior IS NOT NULL",
+            "SELECT d.target,d.factory_run FROM receipts d JOIN runs r ON r.id=d.factory_run
+             JOIN work w ON w.key=d.target WHERE d.id=?1",
             [receipt],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()?
-        .ok_or("first action requires an applied criterion dispatch with a destination turn")?;
-    if let Some(existing) = existing {
-        if existing != evidence {
-            return Err("dispatch already has different first-action evidence".into());
-        }
-        return Ok(json!({"receipt":receipt,"recorded":false}));
-    }
-    let changed: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM work_changes c JOIN receipts d ON c.key=d.target
-         WHERE d.id=?1 AND (d.work_cursor IS NULL OR c.id>d.work_cursor))",
-        [receipt],
-        |row| row.get(0),
-    )?;
-    if !changed {
-        return Err(
-            "record the first action's change to the criterion before acknowledging the dispatch"
-                .into(),
-        );
-    }
-    let duplicate: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM receipts WHERE action='dispatch' AND target=?1 AND first_action=?2)",
-        params![key, evidence],
-        |row| row.get(0),
-    )?;
-    if duplicate {
-        return Err("this criterion already used that first-action evidence".into());
-    }
-    tx.execute(
-        "UPDATE receipts SET first_action_at=?2,first_action=?3 WHERE id=?1",
-        params![receipt, now, evidence],
-    )?;
-    if let Some(run) = run {
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM runs WHERE id=?1)",
+        .optional()?;
+    if let Some((key, run)) = target {
+        record(tx, run, &key, "dispatch", evidence, now)?;
+        tx.execute(
+            "UPDATE runs SET advanced=(SELECT count(*) FROM advances WHERE run=?1)
+             WHERE id=?1 AND ended IS NOT NULL",
             [run],
-            |row| row.get(0),
         )?;
-        if exists {
-            record(tx, run, &key, "dispatch", evidence, now)?;
-            tx.execute(
-                "UPDATE runs SET advanced=(SELECT count(*) FROM advances WHERE run=?1)
-                 WHERE id=?1 AND ended IS NOT NULL",
-                [run],
-            )?;
-        }
     }
-    Ok(json!({"receipt":receipt,"recorded":true}))
+    Ok(())
 }
 
 /// A lane stalls when it reports eligible work it cannot move, or when it keeps
