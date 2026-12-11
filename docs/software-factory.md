@@ -116,7 +116,7 @@ For Bitbucket PR writes, reuse the verified branch-settings baseline in `.artifa
 
 ## Review pull requests
 
-Verify Bitbucket identity with `workctl --json pull-request read --non-interactive identity` against the live roster. Read PRs with `show WORKSPACE/REPO#ID`, adding `--section activity|checks|comments|pipelines|tasks` as needed. If cross-repository teammate discovery fails, use verified cached candidates and `open WORKSPACE/REPO` for the configured review repositories, filtered by the live roster and current head. Preserve per-author watermarks until their all-state windows are verified.
+Verify Bitbucket identity with `workctl --json pull-request read --non-interactive identity` against the live roster. Read PRs with `show WORKSPACE/REPO#ID`, adding `--section activity|checks|comments|pipelines|tasks` as needed. Post a granted comment with `twg bb prs comment create --repo WORKSPACE/REPO --pull-request ID --text BODY` (`--reply-to ID` for a reply, `--path`/`--line` for inline) between `prepare … comment` and `resolve`, which reads it back with `--section comments`. If cross-repository teammate discovery fails, use verified cached candidates and `open WORKSPACE/REPO` for the configured review repositories, filtered by the live roster and current head. Preserve per-author watermarks until their all-state windows are verified.
 
 Review the current diff and provider discussion. A PR already reviewed at its current head waits until the head or discussion changes. When a project session could settle a concrete question, follow an existing link or make one focused lookup by PR or ticket. Carry forward findings that still apply to the current head and make your own judgment.
 
