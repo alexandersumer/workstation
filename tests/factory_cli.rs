@@ -2940,6 +2940,77 @@ fn the_sweep_retires_an_ask_only_when_every_pull_request_it_names_is_settled() {
 }
 
 #[test]
+fn the_sweep_reads_short_references_in_keys_and_asks_in_every_open_state() {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    sweep.serve("o/r#8", "DECLINED", "8888888888888888");
+    sweep.serve("ws/a#9", "MERGED", "9999999999999999");
+    sweep.ask("ask:hold:r#8", "Run the fixture check", "Seen");
+    sweep.ask("ask:scope:ws/a#9", "Decide the scope", "Seen");
+    sweep.ask("ask:rollout:r#8", "Read back the rollout", "Seen");
+    factory
+        .db()
+        .execute(
+            "UPDATE work SET state='ready' WHERE key='ask:scope:ws/a#9'",
+            [],
+        )
+        .unwrap();
+
+    sweep.run(false);
+
+    assert_eq!(sweep.state("ask:hold:r#8"), "canceled");
+    assert_eq!(sweep.state("ask:scope:ws/a#9"), "canceled");
+    assert_eq!(sweep.state("ask:rollout:r#8"), "waiting");
+}
+
+#[test]
+fn a_second_open_ask_for_the_same_pull_request_is_refused() {
+    let factory = Factory::new();
+    let put = |key: &str, next_action: &str| {
+        vec![
+            "put",
+            key,
+            "--repo",
+            "ws/a",
+            "--owner",
+            "alexander",
+            "--state",
+            "waiting",
+            "--source",
+            "explicit",
+            "--criterion",
+            "Merge",
+            "--next-action",
+            next_action,
+            "--capability",
+            "decision",
+            "--evidence",
+            "Seen",
+            "--due",
+            "1",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>()
+    };
+    let run = |args: Vec<String>| factory.run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    run(put("ask:hold:ws/a#4", "Close the hold task"));
+    let duplicate = put(
+        "ask:fixture",
+        &format!("Run the fixture on {}", pr_url("ws/a", 4)),
+    );
+    factory.fail(
+        &duplicate.iter().map(String::as_str).collect::<Vec<_>>(),
+        "already has the open ask ask:hold:ws/a#4",
+    );
+    run(put(
+        "ask:hold:ws/a#4",
+        "Close the hold task, then request review",
+    ));
+    run(put("ask:other", &format!("Decide {}", pr_url("ws/a", 5))));
+}
+
+#[test]
 fn a_merged_pull_request_retires_its_ask_as_merged() {
     let factory = Factory::new();
     let sweep = Sweep::new(&factory);

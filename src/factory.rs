@@ -1323,6 +1323,42 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
     if existing.is_none() && (work.key.len() > 200 || work.key.contains(char::is_whitespace)) {
         return Err("a new key must be at most 200 characters with no whitespace".into());
     }
+    // One free-form ask per pull request: a new `ask:` key for a PR that already has one splits the user's queue.
+    if existing.is_none()
+        && work.key.starts_with("ask:")
+        && owner == USER_OWNER
+        && matches!(
+            requested,
+            State::Ready | State::Active | State::Waiting | State::Blocked
+        )
+    {
+        let named = sweep::named_prs(&work.key, &repo, &next_action);
+        if !named.is_empty() {
+            let mut open = tx.prepare(
+                "SELECT key,repo,next_action FROM work WHERE owner=?1 AND key LIKE 'ask:%'
+                 AND state IN ('ready','active','waiting','blocked') ORDER BY key",
+            )?;
+            let rows = open.query_map([USER_OWNER], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (key, stored_repo, stored_action) = row?;
+                if let Some(pr) = sweep::named_prs(&key, &stored_repo, &stored_action)
+                    .intersection(&named)
+                    .next()
+                {
+                    return Err(format!(
+                        "{pr} already has the open ask {key}; update that key instead of adding another"
+                    )
+                    .into());
+                }
+            }
+        }
+    }
     // A wait keeps its stored dependency until the work leaves waiting or blocked.
     let kept_dependency = work.dependency.clone().or_else(|| {
         stored_dependency.filter(|_| matches!(requested, State::Waiting | State::Blocked))

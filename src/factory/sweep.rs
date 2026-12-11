@@ -112,9 +112,39 @@ fn urls(text: &str, found: &mut BTreeSet<Pr>) {
     }
 }
 
+/// Bitbucket `workspace/repo#id` or `repo#id` references in an ask key; a bare repository takes the ask's workspace.
+fn key_refs(key: &str, repo: &str, found: &mut BTreeSet<Pr>) {
+    if LIVE_WORK.iter().any(|word| key.contains(word)) {
+        return;
+    }
+    let pattern = Regex::new(r"(?:([\w.-]+)/)?([A-Za-z][\w.-]*)#(\d+)").expect("valid pattern");
+    let workspace = repo.split_once('/').map(|(workspace, _)| workspace);
+    for capture in pattern.captures_iter(key) {
+        let Some(id) = capture[3].parse().ok().filter(|id| *id > 0) else {
+            continue;
+        };
+        let Some(workspace) = capture.get(1).map(|m| m.as_str()).or(workspace) else {
+            continue;
+        };
+        found.insert(Pr {
+            github: false,
+            repo: format!("{workspace}/{}", &capture[2]),
+            id,
+        });
+    }
+}
+
+/// The pull requests a user-owned item names in its key or next action.
+pub(super) fn named_prs(key: &str, repo: &str, next_action: &str) -> BTreeSet<String> {
+    collect(key, repo, next_action)
+        .map(|ask| ask.prs.iter().map(Pr::url).collect())
+        .unwrap_or_default()
+}
+
 /// The pull requests an ask names; `None` when it refers to none, or is a rollout on one.
-fn collect(key: &str, next_action: &str) -> Option<Ask> {
+fn collect(key: &str, repo: &str, next_action: &str) -> Option<Ask> {
     let mut prs = BTreeSet::new();
+    key_refs(key, repo, &mut prs);
     let mut reviewed = None;
     if let Some((pr, suffix)) = parse_key(key) {
         // Deployment and runtime asks outlive their PR, so a PR key alone does not tie them to it.
@@ -563,13 +593,16 @@ fn settle_criteria(
 pub(super) fn run(conn: &mut Connection, dry_run: bool) -> Result<Value> {
     // Provider reads can be slow; never hold the ledger write lock for them.
     let rows = {
-        let mut query = conn.prepare(
-            "SELECT key,next_action FROM work
-             WHERE owner='alexander' AND state IN ('waiting','blocked') ORDER BY key",
-        )?;
+        let mut query = conn.prepare(&format!(
+            "SELECT key,repo,next_action FROM work WHERE owner='alexander' AND {OPEN} ORDER BY key"
+        ))?;
         let rows = query
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows
@@ -577,7 +610,7 @@ pub(super) fn run(conn: &mut Connection, dry_run: bool) -> Result<Value> {
     let mut kept = rows.len();
     let asks: Vec<Ask> = rows
         .iter()
-        .filter_map(|(key, next_action)| collect(key, next_action))
+        .filter_map(|(key, repo, next_action)| collect(key, repo, next_action))
         .collect();
     let ask_keys: BTreeSet<String> = asks.iter().map(|ask| ask.key.clone()).collect();
     let (criteria, merges) = load_criteria(conn, &ask_keys)?;
