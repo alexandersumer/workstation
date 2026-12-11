@@ -129,8 +129,18 @@ enum Action {
     },
     /// Inspect coverage, missed schedules, progress, and overdue work.
     Status,
-    /// Record or update an observable acceptance criterion.
+    /// Record or update an observable acceptance criterion; an existing key needs only the changed flags.
     Put(Work),
+    /// Close any open criterion as verified or canceled, whoever owns it.
+    Close {
+        key: String,
+        outcome: Outcome,
+        #[arg(long)]
+        evidence: String,
+        /// Replacement criterion key or link, for canceled work.
+        #[arg(long)]
+        replacement: Option<String>,
+    },
     /// Reconcile conflict repair from a fresh provider observation.
     ObserveConflict(ConflictObservation),
     /// Reconcile required CI repair from checks scoped to the live source head.
@@ -314,6 +324,12 @@ enum State {
     Canceled,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Outcome {
+    Verified,
+    Canceled,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum Source {
     Explicit,
@@ -419,28 +435,28 @@ struct MergeProof {
     evidence: String,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 struct Work {
     key: String,
     #[arg(long)]
-    repo: String,
+    repo: Option<String>,
     #[arg(long)]
-    source: Source,
+    source: Option<Source>,
     #[arg(long)]
-    criterion: String,
+    criterion: Option<String>,
     #[arg(long)]
-    owner: String,
+    owner: Option<String>,
     #[arg(long)]
-    next_action: String,
+    next_action: Option<String>,
     #[arg(long)]
-    capability: String,
+    capability: Option<String>,
     /// Next check in Unix seconds.
     #[arg(long)]
-    due: i64,
+    due: Option<i64>,
     #[arg(long)]
-    state: State,
+    state: Option<State>,
     #[arg(long)]
-    evidence: String,
+    evidence: Option<String>,
     /// Reference measurement or a concrete reproduction of the baseline.
     #[arg(long)]
     baseline: Option<String>,
@@ -780,6 +796,12 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
         } => progress::digest(tx, check, delivered.zip(evidence), now),
         Action::Status => status(tx, now),
         Action::Put(work) => put(tx, work, false, now),
+        Action::Close {
+            key,
+            outcome,
+            evidence,
+            replacement,
+        } => close(tx, key, outcome, evidence, replacement, now),
         Action::ObserveConflict(observation) => observe_conflict(tx, observation, now),
         Action::ObserveCi(observation) => observe_ci(tx, observation, now),
         Action::SettleMerge(proof) => settle_merge(tx, proof, now),
@@ -1174,11 +1196,90 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
 }
 
 fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Value> {
-    work.owner = canonical_owner(work.owner);
-    for field in [&work.key, &work.repo, &work.owner, &work.capability] {
+    // An existing key keeps its stored fields except the flags given; admit and new keys need every flag.
+    let stored = if admit {
+        None
+    } else {
+        tx.query_row(
+            "SELECT repo,source,state,owner,criterion,next_action,capability,due,evidence,repair_dependency
+             FROM work WHERE key=?1",
+            [&work.key],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, Option<String>>(9)?,
+                ))
+            },
+        )
+        .optional()?
+    };
+    fn stored_enum<T: ValueEnum>(value: &str) -> Result<T> {
+        T::from_str(value, false).map_err(|_| format!("stored record has unknown {value}").into())
+    }
+    let missing: Vec<&str> = [
+        ("--repo", work.repo.is_none()),
+        ("--source", work.source.is_none()),
+        ("--criterion", work.criterion.is_none()),
+        ("--owner", work.owner.is_none()),
+        ("--next-action", work.next_action.is_none()),
+        ("--capability", work.capability.is_none()),
+        ("--due", work.due.is_none()),
+        ("--state", work.state.is_none()),
+        ("--evidence", work.evidence.is_none()),
+    ]
+    .into_iter()
+    .filter_map(|(flag, absent)| absent.then_some(flag))
+    .collect();
+    if stored.is_none() && !missing.is_empty() {
+        return Err(format!(
+            "the following required arguments were not provided: {}",
+            missing.join(" ")
+        )
+        .into());
+    }
+    let (repo, source_kind, criterion, owner, next_action, capability, due, requested, evidence);
+    let mut stored_dependency = None;
+    if let Some(row) = stored {
+        repo = work.repo.take().unwrap_or(row.0);
+        source_kind = match work.source {
+            Some(source) => source,
+            None => stored_enum(&row.1)?,
+        };
+        requested = match work.state {
+            Some(state) => state,
+            None => stored_enum(&row.2)?,
+        };
+        owner = work.owner.take().unwrap_or(row.3);
+        criterion = work.criterion.take().unwrap_or(row.4);
+        next_action = work.next_action.take().unwrap_or(row.5);
+        capability = work.capability.take().unwrap_or(row.6);
+        due = work.due.unwrap_or(row.7);
+        evidence = work.evidence.take().unwrap_or(row.8);
+        stored_dependency = row.9;
+    } else {
+        repo = work.repo.take().unwrap_or_default();
+        source_kind = work.source.unwrap_or(Source::Explicit);
+        requested = work.state.unwrap_or(State::Candidate);
+        owner = work.owner.take().unwrap_or_default();
+        criterion = work.criterion.take().unwrap_or_default();
+        next_action = work.next_action.take().unwrap_or_default();
+        capability = work.capability.take().unwrap_or_default();
+        due = work.due.unwrap_or_default();
+        evidence = work.evidence.take().unwrap_or_default();
+    }
+    let owner = canonical_owner(owner);
+    for field in [&work.key, &repo, &owner, &capability] {
         required(field, 240)?;
     }
-    for field in [&work.criterion, &work.next_action, &work.evidence] {
+    for field in [&criterion, &next_action, &evidence] {
         required(field, 1200)?;
     }
     for field in [
@@ -1196,13 +1297,13 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
     {
         required(field, 1200)?;
     }
-    if work.replacement.is_some() && work.state != State::Canceled {
+    if work.replacement.is_some() && requested != State::Canceled {
         return Err("a replacement belongs on canceled work".into());
     }
-    if work.due < 0 {
+    if due < 0 {
         return Err("due must be Unix seconds".into());
     }
-    let source = name(work.source);
+    let source = name(source_kind);
     let existing = tx
         .query_row(
             "SELECT repo,source,state,admitted,repair_detected_at IS NOT NULL FROM work WHERE key=?1",
@@ -1219,21 +1320,28 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
         )
         .optional()?;
     let repair = existing.as_ref().is_some_and(|row| row.4);
-    let lane_wait = matches!(work.state, State::Waiting | State::Blocked)
-        && work.owner != USER_OWNER
-        && !work.owner.starts_with("chat:");
+    if existing.is_none() && (work.key.len() > 200 || work.key.contains(char::is_whitespace)) {
+        return Err("a new key must be at most 200 characters with no whitespace".into());
+    }
+    // A wait keeps its stored dependency until the work leaves waiting or blocked.
+    let kept_dependency = work.dependency.clone().or_else(|| {
+        stored_dependency.filter(|_| matches!(requested, State::Waiting | State::Blocked))
+    });
+    let lane_wait = matches!(requested, State::Waiting | State::Blocked)
+        && owner != USER_OWNER
+        && !owner.starts_with("chat:");
     if (work.first_action.is_some() || (work.dependency.is_some() && !lane_wait)) && !repair {
         return Err("repair progress requires an observed PR repair".into());
     }
-    if work.dependency.is_some() && !matches!(work.state, State::Waiting | State::Blocked) {
+    if work.dependency.is_some() && !matches!(requested, State::Waiting | State::Blocked) {
         return Err("a dependency requires waiting or blocked repair state".into());
     }
     // A malformed legacy record can still be retired.
-    if work.capability == "pr-task" && (work.state != State::Canceled || existing.is_none()) {
-        validate_task_key(&work.key, &work.repo)?;
+    if capability == "pr-task" && (requested != State::Canceled || existing.is_none()) {
+        validate_task_key(&work.key, &repo)?;
     }
     if lane_wait && !repair {
-        let linked = work.dependency.as_deref().is_some_and(|text| {
+        let linked = kept_dependency.as_deref().is_some_and(|text| {
             text.split_whitespace()
                 .any(|word| word.starts_with("https://") || word.starts_with("http://"))
         });
@@ -1241,29 +1349,29 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
             return Err("a wait on another person needs --dependency with a link showing they were asked or committed (PR comment, Jira comment, or Slack message); otherwise do it yourself, make it one ask to alexander, or cancel".into());
         }
     }
-    if let Some((repo, original_source, original_state, _, repair)) = &existing {
-        if repo != &work.repo || original_source != &source {
+    if let Some((stored_repo, original_source, original_state, _, repair)) = &existing {
+        if stored_repo != &repo || original_source != &source {
             return Err("criterion key already belongs to another repository or source".into());
         }
-        if *repair && matches!(work.state, State::Verified | State::Canceled) {
+        if *repair && matches!(requested, State::Verified | State::Canceled) {
             return Err("PR repairs must be settled with observe-ci or observe-conflict".into());
         }
         if !admit
             && matches!(original_state.as_str(), "verified" | "canceled")
-            && name(work.state) != *original_state
+            && name(requested) != *original_state
         {
             return Err("completed work needs a new criterion key for new work".into());
         }
     }
     let mut admitted = existing.as_ref().is_some_and(|row| row.3);
-    let mut state = name(work.state);
+    let mut state = name(requested);
     let mut decision = "recorded";
     if admit {
-        if work.source == Source::Explicit || work.state != State::Candidate {
+        if source_kind == Source::Explicit || requested != State::Candidate {
             return Err("admit requires an external candidate".into());
         }
         // A bare name such as `alta` never matches a policy row, so it would read as observe-only.
-        if !work.repo.split_once('/').is_some_and(|(workspace, name)| {
+        if !repo.split_once('/').is_some_and(|(workspace, name)| {
             !workspace.is_empty() && !name.is_empty() && !name.contains('/')
         }) {
             return Err("admit needs the provider repository as WORKSPACE/REPO".into());
@@ -1278,7 +1386,7 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
         let policy = tx
             .query_row(
                 "SELECT sources FROM policy WHERE repo=?1 AND mode='enabled'",
-                [&work.repo],
+                [&repo],
                 |r| r.get::<_, String>(0),
             )
             .optional()?;
@@ -1292,7 +1400,7 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
         let occupied: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM work WHERE repo=?1 AND admitted=1
              AND state IN ('ready','active'))",
-            [&work.repo],
+            [&repo],
             |r| r.get(0),
         )?;
         decision = if !allowed {
@@ -1310,8 +1418,8 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
             admitted = true;
             state = "ready".into();
         }
-    } else if work.source != Source::Explicit && !admitted && work.state != State::Candidate {
-        let retiring_candidate = work.state == State::Canceled
+    } else if source_kind != Source::Explicit && !admitted && requested != State::Candidate {
+        let retiring_candidate = requested == State::Canceled
             && existing.as_ref().is_some_and(|(_, _, state, _, _)| {
                 matches!(state.as_str(), "candidate" | "canceled")
             });
@@ -1346,10 +1454,44 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
         repair_start_evidence=coalesce(work.repair_start_evidence,excluded.repair_start_evidence),
         repair_dependency=excluded.repair_dependency,replacement=coalesce(excluded.replacement,work.replacement),
         consequence=coalesce(excluded.consequence,work.consequence)",
-        params![work.key,work.repo,source,work.criterion,work.owner,work.next_action,
-            work.capability,work.due,state,work.evidence,admitted,now,work.baseline,work.signal,work.decision,work.impact,work.corroboration,
-            work.first_action.as_ref().map(|_| now),work.first_action,work.dependency,work.replacement,consequence])?;
+        params![work.key,repo,source,criterion,owner,next_action,
+            capability,due,state,evidence,admitted,now,work.baseline,work.signal,work.decision,work.impact,work.corroboration,
+            work.first_action.as_ref().map(|_| now),work.first_action,kept_dependency,work.replacement,consequence])?;
     Ok(json!({"key":work.key,"state":state,"admitted":admitted,"decision":decision}))
+}
+
+/// Closes through `put`, so verified and canceled keep every check a direct write has.
+fn close(
+    tx: &Transaction<'_>,
+    key: String,
+    outcome: Outcome,
+    evidence: String,
+    replacement: Option<String>,
+    now: i64,
+) -> Result<Value> {
+    let state = tx
+        .query_row("SELECT state FROM work WHERE key=?1", [&key], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?;
+    if !matches!(
+        state.as_deref(),
+        Some("candidate" | "ready" | "active" | "waiting" | "blocked")
+    ) {
+        return Ok(json!({"key":key,"state":state,"closed":false}));
+    }
+    let closed = Work {
+        key: key.clone(),
+        state: Some(match outcome {
+            Outcome::Verified => State::Verified,
+            Outcome::Canceled => State::Canceled,
+        }),
+        evidence: Some(evidence),
+        replacement,
+        ..Work::default()
+    };
+    let result = put(tx, closed, false, now)?;
+    Ok(json!({"key":key,"state":result["state"],"closed":true}))
 }
 
 fn pr_resource(resource: &str) -> Result<(String, &'static str)> {

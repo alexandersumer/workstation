@@ -3234,3 +3234,200 @@ fn a_failed_read_keeps_the_criterion_and_reports_it() {
     assert_eq!(keys, [unread.as_str(), unknown.as_str()]);
     assert_eq!(report["criteria"]["kept"], 2);
 }
+
+fn stored(factory: &Factory, key: &str) -> (String, String, String, i64, String, Option<String>) {
+    factory
+        .db()
+        .query_row(
+            "SELECT owner,state,next_action,due,evidence,replacement FROM work WHERE key=?1",
+            [key],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn an_existing_key_takes_only_the_flags_being_changed() {
+    let factory = Factory::new();
+    record_work(
+        &factory,
+        "k",
+        "w/r",
+        "chat:claude/1",
+        "active",
+        "first",
+        "100",
+    );
+
+    factory.run(&["put", "k", "--due", "200"]);
+    let row = stored(&factory, "k");
+    assert_eq!(
+        (row.0.as_str(), row.1.as_str()),
+        ("chat:claude/1", "active")
+    );
+    assert_eq!((row.2.as_str(), row.3), ("Run the targeted fixture", 200));
+    assert_eq!(row.4, "first");
+
+    // The merged record still meets every rule.
+    factory.fail(
+        &["put", "k", "--first-action", "started"],
+        "repair progress requires an observed PR repair",
+    );
+    factory.fail(&["put", "k", "--repo", "w/other"], "another repository");
+    factory.fail(
+        &["put", "k", "--replacement", "z"],
+        "belongs on canceled work",
+    );
+
+    // A wait keeps the link that justified it.
+    factory.run(&[
+        "put",
+        "wait",
+        "--repo",
+        "w/r",
+        "--owner",
+        "review",
+        "--state",
+        "waiting",
+        "--source",
+        "explicit",
+        "--criterion",
+        "c",
+        "--next-action",
+        "a",
+        "--capability",
+        "build",
+        "--evidence",
+        "e",
+        "--due",
+        "1",
+        "--dependency",
+        "Asked in https://example.test/1",
+    ]);
+    factory.run(&["put", "wait", "--due", "5"]);
+    factory.run(&["put", "wait", "--next-action", "Recheck"]);
+
+    // A new key still needs every flag.
+    factory.fail(
+        &["put", "fresh", "--repo", "w/r"],
+        "the following required arguments were not provided: --source --criterion --owner",
+    );
+}
+
+#[test]
+fn closing_settles_any_open_record_and_reports_whether_it_closed() {
+    let factory = Factory::new();
+    record_work(
+        &factory,
+        "mine",
+        "w/r",
+        "chat:claude/1",
+        "waiting",
+        "e",
+        "1",
+    );
+    record_work(&factory, "theirs", "w/r", "alexander", "blocked", "e", "1");
+    record_work(&factory, "gone", "w/r", "chat:claude/2", "ready", "e", "1");
+
+    let closed = factory.run(&["close", "mine", "verified", "--evidence", "merged"]);
+    assert_eq!(
+        closed,
+        json!({"key":"mine","state":"verified","closed":true})
+    );
+    assert_eq!(stored(&factory, "mine").4, "merged");
+
+    let closed = factory.run(&[
+        "close",
+        "theirs",
+        "canceled",
+        "--evidence",
+        "moot",
+        "--replacement",
+        "next",
+    ]);
+    assert_eq!(closed["closed"], true);
+    let row = stored(&factory, "theirs");
+    assert_eq!((row.0.as_str(), row.1.as_str()), ("alexander", "canceled"));
+    assert_eq!(row.5.as_deref(), Some("next"));
+
+    let again = factory.run(&["close", "mine", "canceled", "--evidence", "late"]);
+    assert_eq!(
+        again,
+        json!({"key":"mine","state":"verified","closed":false})
+    );
+    assert_eq!(stored(&factory, "mine").4, "merged");
+    let unknown = factory.run(&["close", "nothing", "verified", "--evidence", "x"]);
+    assert_eq!(unknown["closed"], false);
+
+    // Verified closes keep the checks put applies.
+    factory.fail(
+        &[
+            "close",
+            "gone",
+            "verified",
+            "--evidence",
+            "x",
+            "--replacement",
+            "r",
+        ],
+        "belongs on canceled work",
+    );
+    assert_eq!(stored(&factory, "gone").1, "ready");
+}
+
+#[test]
+fn a_new_key_with_whitespace_or_excess_length_is_refused() {
+    let factory = Factory::new();
+    let put = |key: &str| {
+        factory.invoke(&[
+            "put",
+            key,
+            "--repo",
+            "w/r",
+            "--owner",
+            "review",
+            "--state",
+            "ready",
+            "--source",
+            "explicit",
+            "--criterion",
+            "c",
+            "--next-action",
+            "a",
+            "--capability",
+            "build",
+            "--evidence",
+            "e",
+            "--due",
+            "1",
+        ])
+    };
+    let message = "a new key must be at most 200 characters with no whitespace";
+    for key in [
+        "pr:x 9375 await-ci:CI running; recheck",
+        "non\u{a0}breaking",
+        &"k".repeat(201),
+    ] {
+        let output = put(key);
+        assert!(String::from_utf8_lossy(&output.stdout).contains(message));
+    }
+    assert!(put(&"k".repeat(200)).status.success());
+
+    // A malformed key already in the ledger can still be updated and closed.
+    factory.db().execute(
+        "INSERT INTO work(key,repo,source,criterion,owner,next_action,capability,due,state,evidence,admitted,updated)
+         VALUES ('bad key','w/r','explicit','c','review','a','build',1,'ready','e',0,1)",
+        [],
+    ).unwrap();
+    factory.run(&["put", "bad key", "--due", "9"]);
+    factory.run(&["close", "bad key", "canceled", "--evidence", "malformed"]);
+}

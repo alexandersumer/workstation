@@ -51,7 +51,7 @@ Reuse an existing signal when it answers the question. When signals measure only
 
 Discovery reads the workspace's `.artifacts/software-factory/repositories.json`, where each Bitbucket repository lists its verified ownership and discovery lanes. Run `python3 scripts/software-factory/repository_scope.py --workspace WORKSPACE --lane LANE` for a lane's inventory. Admission policy, approvals, and rollout authorization still govern what lanes can do.
 
-Use `put` per criterion with a stable key, repository, source, next actor and action, capability, due time, and evidence pointer, keeping independently runnable work separate. Query `list` before scanning session history. Follow explicit user pauses, cancellations, and advice-only or planning-only limits.
+Use `put` per criterion with a stable key, repository, source, next actor and action, capability, due time, and evidence pointer, keeping independently runnable work separate. A new key needs all of those flags and no whitespace or more than 200 characters; an existing key takes only the flags being changed. `close KEY verified|canceled --evidence TEXT [--replacement KEY]` settles any open criterion whoever owns it and returns `closed:false` when it was not open. Query `list` before scanning session history. Follow explicit user pauses, cancellations, and advice-only or planning-only limits.
 
 Use `ready` for the next available action and `active` for work in progress. When the next step depends on a future provider result or a named decision, record it as `waiting` or `blocked` with the first useful recheck. Start directly requested work from its agreed outcome, scope, and first action.
 
