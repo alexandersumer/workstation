@@ -19,6 +19,8 @@ A Claude session owner is `chat:claude/LOCAL_SESSION_ID`, and its link is `claud
 
 Claude in Chrome is disabled by organization policy, and no other browser, profile, or automation route (AppleScript, Chrome DevTools) may stand in for the Chrome Work profile. Prefer an authenticated CLI or API; a step that needs a signed-in browser becomes a single user ask with the exact page and action. The Codex Factory Browser automation runs the `browser` lane every 30 minutes: it works open asks that need only a signed-in page (Risk Mitigation forms and reruns, UI-only reruns, sign-in reads) and closes each as verified after reading the result back; Claude lanes keep code, comments, and merges.
 
+A lane that hits a problem with its own task or environment (a tool that fails, a missing file, a credential that doesn't work) records one criterion `workstation:harness:<slug>` owned by the Workstation driver, and Resume dispatches it; lanes don't file separate asks for harness faults.
+
 ## Budget
 
 The monthly budget is $10,000 for everything. Every lane starts by calling `get_usage` and running `python3 -I scripts/software-factory/budget.py --spent USD`. It prints `mode`, `spent`, `budget`, `pace`, `projected`, and `remaining`.
