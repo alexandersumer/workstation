@@ -482,6 +482,28 @@ fn required_ci_repair_stays_visible_until_work_starts_and_provider_checks_pass()
             "Started retry 124 for confirmed runner loss",
         ],
     );
+    // Repeating the record is not progress; a repair's first recorded action is.
+    let run = factory.run(&["begin", "merge-bitbucket"])["run"].to_string();
+    let advance = [
+        "advance",
+        &run,
+        &key,
+        "provider-write",
+        "--evidence",
+        "Retry 124",
+    ];
+    let first = "Started retry 124 for confirmed runner loss";
+    put("active", "merge-bitbucket", &["--first-action", first]);
+    factory.fail(&advance, "qualifying");
+    factory
+        .db()
+        .execute(
+            "UPDATE work SET repair_started_at=NULL WHERE key=?1",
+            [&key],
+        )
+        .unwrap();
+    put("active", "merge-bitbucket", &["--first-action", first]);
+    assert_eq!(factory.run(&advance)["advanced"], 1);
     put(
         "waiting",
         "merge-bitbucket",

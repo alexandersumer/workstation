@@ -556,7 +556,7 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
     let mut conn = Connection::open(db)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
-    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 6 {
+    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 7 {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
         match version {
@@ -564,8 +564,8 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
                 tx.execute_batch(include_str!("factory/schema.sql"))?;
                 tx.execute("INSERT INTO installed VALUES (?1)", [timestamp])?;
             }
-            1..=5 => {}
-            6 => {
+            1..=6 => {}
+            7 => {
                 tx.commit()?;
                 return Ok(conn);
             }
@@ -586,8 +586,11 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
         if version < 5 {
             tx.execute_batch(include_str!("factory/asks.sql"))?;
         }
-        tx.execute_batch("ALTER TABLE work ADD COLUMN consequence TEXT")?;
-        tx.pragma_update(None, "user_version", 6)?;
+        if version < 6 {
+            tx.execute_batch("ALTER TABLE work ADD COLUMN consequence TEXT")?;
+        }
+        tx.execute_batch(include_str!("factory/progress-trigger.sql"))?;
+        tx.pragma_update(None, "user_version", 7)?;
         tx.commit()?;
     }
     Ok(conn)
@@ -726,10 +729,10 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                     return Err("a complete scan requires scanned and eligible counts".into());
                 }
             } else {
-                required(detail.as_deref().unwrap_or(""), 600)?;
+                required(detail.as_deref().unwrap_or(""), 1200)?;
             }
             if let Some(detail) = &detail {
-                required(detail, 600)?;
+                required(detail, 1200)?;
             }
             let recorded: u32 =
                 tx.query_row("SELECT count(*) FROM advances WHERE run=?1", [run], |row| {

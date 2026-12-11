@@ -35,13 +35,6 @@ CREATE TRIGGER track_new_work AFTER INSERT ON work BEGIN
         original_chat=CASE WHEN NEW.owner GLOB 'chat:*' THEN NEW.owner END WHERE key=NEW.key;
 END;
 
-CREATE TRIGGER track_work_progress AFTER UPDATE OF state,evidence,next_action ON work
-WHEN OLD.state IS NOT NEW.state OR OLD.evidence IS NOT NEW.evidence OR OLD.next_action IS NOT NEW.next_action
-BEGIN
-    DELETE FROM work_changes WHERE key=NEW.key;
-    INSERT INTO work_changes(key) VALUES (NEW.key);
-END;
-
 CREATE TRIGGER track_work_gate AFTER UPDATE OF state,owner ON work BEGIN
     UPDATE work SET
         gate_since=CASE WHEN NEW.state IN ('waiting','blocked') THEN coalesce(OLD.gate_since,NEW.updated) END,
