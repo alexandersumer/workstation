@@ -861,8 +861,8 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                      AND NOT EXISTS (SELECT 1 FROM work queued WHERE queued.repo=work.repo
                          AND queued.admitted=1 AND queued.state IN ('ready','active'))
                  ))
-                 ORDER BY CASE WHEN gate_stage IS NOT NULL THEN 0 ELSE 1 END,
-                          CASE WHEN ?5 AND state IN ('waiting','blocked') THEN 1 ELSE 0 END,
+                 ORDER BY CASE WHEN (?5 OR ?18) AND state IN ('waiting','blocked') THEN 1 ELSE 0 END,
+                          CASE WHEN gate_stage IS NOT NULL THEN 0 ELSE 1 END,
                           CASE source WHEN 'explicit' THEN 0 ELSE 1 END,due,key
                  LIMIT ?3 OFFSET ?4",
             )?;

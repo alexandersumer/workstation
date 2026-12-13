@@ -3495,3 +3495,37 @@ fn a_new_key_with_whitespace_or_excess_length_is_refused() {
     factory.run(&["put", "bad key", "--due", "9"]);
     factory.run(&["close", "bad key", "canceled", "--evidence", "malformed"]);
 }
+
+#[test]
+fn open_list_ranks_runnable_work_before_waiting_and_blocked_work() {
+    let factory = Factory::new();
+    record_work(
+        &factory,
+        "a-blocked",
+        "w/r",
+        "chat:host/1",
+        "blocked",
+        "Asked",
+        "0",
+    );
+    record_work(
+        &factory,
+        "b-waiting",
+        "w/r",
+        "chat:host/1",
+        "waiting",
+        "Asked",
+        "0",
+    );
+    record_work(
+        &factory,
+        "c-ready",
+        "w/r",
+        "chat:host/2",
+        "ready",
+        "Fresh",
+        "0",
+    );
+    let first = factory.run(&["list", "--owner-prefix", "chat:", "--open", "--limit", "1"]);
+    assert_eq!(first["items"][0]["key"], "c-ready");
+}
