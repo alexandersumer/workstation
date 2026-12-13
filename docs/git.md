@@ -27,8 +27,11 @@ all resets. `--list` is inspection only and does not fetch.
 
 During container discovery, reset and cleanup skip an orphaned linked worktree
 whose regular `.git` file points to a missing `worktrees/<name>` registration,
-provided Git can still verify the common repository. Each skip reports the full
-path and missing registration; its files stay in place and discovery does not
+provided Git can still verify the common repository, or into a lost common
+repository: one that is gone while its parent directory exists (so not an
+unmounted volume), or that holds only empty directories, as macOS's periodic /tmp
+cleanup leaves it. Each skip reports the full
+path and reason; its files stay in place and discovery does not
 descend into it. Cleanup also excludes registrations naming that directory or
 its descendants. Other eligible targets continue; an orphan-only container
 completes successfully with no targets and an explicit skip report.
@@ -37,9 +40,11 @@ Explicit orphan targets and their ordinary subdirectories remain errors and
 prevent all mutations, even when also covered by a container argument. Relative
 gitfile paths are supported. Explicit nested repositories cannot override an
 orphan exclusion from an overlapping container scope. Malformed or unreadable
-metadata, symlink gitfiles,
-existing but invalid registrations, missing common repositories, and unrelated
-Git failures remain errors rather than skips. No command repairs or prunes the
+metadata, symlink gitfiles, existing but invalid registrations, and unrelated Git
+failures are never orphans. During container discovery they, and unreadable
+directories, are reported as unreadable checkouts and skipped without descending:
+every other target still runs, nothing inside them is touched or removed, and the
+command exits 1. Explicit targets with such metadata still prevent all mutations. No command repairs or prunes the
 orphan automatically. Cleanup can explicitly remove verified orphan directories with
 `--remove-orphans --discard-all-local`; see [abandoned cleanup](#abandoned-cleanup).
 Preserve and inspect its files before deciding whether to
@@ -201,7 +206,8 @@ or authorizes additional uncommitted-file loss. In strict mode, approve local co
 recovery with `--preserve-commits PATH`. Unsupported or incomplete metadata blocks removal.
 
 `--remove-orphans --discard-all-local` permits only verified leftover directories with
-a missing registration and known common repository. Relative or ambiguous ownership,
+a missing registration and known common repository, or a lost common repository,
+which has no lock or registry to consult. Relative or ambiguous ownership,
 symlinks, nested repositories, and unsupported submodule layouts remain blocked. Commit
 recovery is unavailable for orphans. Quarantine is recorded before deletion; uncertain
 quarantines stay in place for inspection. Neither flag removes native Git process locks.

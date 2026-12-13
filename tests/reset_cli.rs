@@ -593,13 +593,17 @@ fn discovery_deduplicates_without_symlink_walks_or_nested_resets() {
 }
 
 #[test]
-fn corrupt_discovery_and_invalid_late_arguments_prevent_all_resets() {
+fn corrupt_discovery_resets_the_rest_and_invalid_late_arguments_prevent_all_resets() {
     let f = Fixture::new();
     let corrupt = f.workspace.join("zz-corrupt");
     fs::create_dir(&corrupt).unwrap();
     fs::write(corrupt.join(".git"), "invalid").unwrap();
-    failure(&f.run(&f.workspace, &[]), "corrupt");
-    assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.old);
+    // One unreadable checkout is reported and fails the run without blocking the others.
+    failure(&f.run(&f.workspace, &[]), "Skipped unreadable checkout");
+    assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.new);
+    assert_eq!(fs::read(corrupt.join(".git")).unwrap(), b"invalid");
+    git(&f.repo, &["reset", "-q", "--hard", &f.old]);
+    fs::remove_dir_all(&corrupt).unwrap();
     failure(
         &f.run(&f.workspace, &[origin_arg(&f.repo), "missing"]),
         "missing",

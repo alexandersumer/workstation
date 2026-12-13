@@ -1395,7 +1395,92 @@ fn orphan_discovery_empty_target_sets_report_skips_in_text_and_json() {
 }
 
 #[test]
-fn orphan_discovery_other_metadata_failures_are_not_silently_skipped() {
+fn orphan_discovery_lost_repositories_are_skipped_and_removable() {
+    // macOS /tmp cleanup deletes a repository's files and leaves its directories behind.
+    for emptied in [true, false] {
+        let f = Fixture::new();
+        let root = f.temp.path().canonicalize().unwrap();
+        let clone = root.join("lost");
+        git(
+            &root,
+            &[
+                "clone",
+                "-q",
+                f.repo.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        );
+        let scope = root.join("scope");
+        fs::create_dir(&scope).unwrap();
+        let path = scope.join("orphan");
+        git(
+            &clone,
+            &["worktree", "add", "--detach", path.to_str().unwrap()],
+        );
+        fs::write(path.join("precious"), "uncommitted work\n").unwrap();
+        let common = clone.join(".git");
+        if emptied {
+            let files: Vec<_> = walkdir::WalkDir::new(&common)
+                .into_iter()
+                .map(Result::unwrap)
+                .filter(|e| !e.file_type().is_dir())
+                .map(walkdir::DirEntry::into_path)
+                .collect();
+            for file in files {
+                fs::remove_file(file).unwrap();
+            }
+        } else {
+            fs::remove_dir_all(&common).unwrap();
+        }
+        let expected = if emptied {
+            "repository emptied"
+        } else {
+            "repository no longer exists"
+        };
+        let r = json_output(
+            env(&mut Command::new(BIN))
+                .args(["git", "reset", "--list", "--json"])
+                .arg(&scope),
+            0,
+        );
+        assert_eq!(r["skipped"].as_array().unwrap().len(), 1, "{r}");
+        assert!(
+            r["skipped"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{r}"
+        );
+        assert!(r["broken"].as_array().unwrap().is_empty(), "{r}");
+        json_output(
+            env(&mut Command::new(BIN))
+                .args(["git", "worktree", "clean", "--apply", "--json"])
+                .arg(&scope),
+            0,
+        );
+        assert!(path.join("precious").exists());
+        let r = json_output(
+            env(&mut Command::new(BIN))
+                .args([
+                    "git",
+                    "worktree",
+                    "clean",
+                    "--remove-orphans",
+                    "--discard-all-local",
+                    "--apply",
+                    "--json",
+                ])
+                .arg(&scope),
+            0,
+        );
+        assert_eq!(r["results"][0]["status"], "removed", "{r}");
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(&scope).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn orphan_discovery_other_metadata_failures_are_reported_as_unreadable_not_skipped() {
     for kind in [
         "malformed",
         "missing-common",
@@ -1466,9 +1551,18 @@ fn orphan_discovery_other_metadata_failures_are_not_silently_skipped() {
         ] {
             let mut command = Command::new(BIN);
             env(&mut command).args(operation).arg("--json");
-            let r = json_output(command.arg(&scope), 1);
-            assert!(r["error"].is_string(), "{kind}: {r}");
-            assert!(r.get("skipped").is_none(), "{kind}: {r}");
+            // A missing or emptied common repository is a lost repository: a verified orphan.
+            let lost = matches!(kind, "missing-common" | "invalid-common");
+            let r = json_output(command.arg(&scope), if lost { 0 } else { 1 });
+            assert!(r.get("error").is_none(), "{kind}: {r}");
+            let (listed, other) = if lost {
+                (&r["skipped"], &r["broken"])
+            } else {
+                (&r["broken"], &r["skipped"])
+            };
+            assert_eq!(listed.as_array().unwrap().len(), 1, "{kind}: {r}");
+            assert_eq!(listed[0]["path"], path.to_str().unwrap(), "{kind}: {r}");
+            assert!(other.as_array().unwrap().is_empty(), "{kind}: {r}");
             assert!(path.join("precious").exists());
             assert!(f.worktree.exists());
             assert!(!f.repo.join(".git/FETCH_HEAD").exists());
@@ -1535,7 +1629,7 @@ fi"#,
 }
 
 #[test]
-fn orphan_discovery_unrelated_git_failures_are_not_reclassified_as_skips() {
+fn orphan_discovery_unrelated_git_failures_are_unreadable_not_skips() {
     let f = Fixture::new();
     let path = orphan(&f);
     let shim = f.shim(
@@ -1555,12 +1649,14 @@ fi"#,
             format!("{}:{}", shim.display(), std::env::var("PATH").unwrap()),
         );
         let r = json_output(command.arg(f.temp.path()), 1);
-        assert!(r["error"]
+        assert_eq!(r["broken"].as_array().unwrap().len(), 1, "{r}");
+        assert_eq!(r["broken"][0]["path"], path.to_str().unwrap());
+        assert!(r["broken"][0]["reason"]
             .as_str()
             .unwrap()
             .contains("injected configuration failure"));
-        assert!(r.get("skipped").is_none());
-        f.unchanged();
+        assert!(r["skipped"].as_array().unwrap().is_empty());
+        assert!(path.join("precious").exists());
         assert!(!f.repo.join(".git/FETCH_HEAD").exists());
     }
 }

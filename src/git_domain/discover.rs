@@ -17,9 +17,12 @@ pub(super) struct Selection {
     pub repos: Vec<Repo>,
     pub excluded: BTreeSet<PathBuf>,
     pub skipped: Skipped,
+    pub broken: Broken,
 }
 
 pub(super) type Skipped = BTreeMap<PathBuf, String>;
+// Discovered checkouts Git cannot open. Discovery continues; the command fails at the end.
+pub(super) type Broken = BTreeMap<PathBuf, String>;
 
 pub(super) fn validate_explicit(paths: &[PathBuf], skipped: &Skipped) -> Result<(), String> {
     for path in paths {
@@ -43,6 +46,16 @@ pub(super) fn skipped_json(skipped: &Skipped) -> Vec<serde_json::Value> {
             })
         })
         .collect()
+}
+
+pub(super) fn report_broken(broken: &Broken) -> Result<(), String> {
+    use std::io::Write;
+    let mut out = std::io::stderr().lock();
+    for (path, reason) in broken {
+        writeln!(out, "Skipped unreadable checkout: {}\n  {}\n  Files left in place; repair or remove its Git metadata, then rerun.", display(path), display(reason))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 pub(super) fn report_skipped(skipped: &Skipped) -> Result<(), String> {
@@ -94,32 +107,76 @@ pub(super) fn gitfile_target(path: &Path) -> Result<Option<PathBuf>, String> {
     ))))
 }
 
-fn missing_gitdir(path: &Path) -> Result<Option<PathBuf>, String> {
-    let Some(target) = gitfile_target(path)? else {
-        return Ok(None);
-    };
-    match fs::symlink_metadata(&target) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(target)),
+fn target_missing(target: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(target) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(e) => Err(format!("{}: {e}", display(target))),
-        Ok(_) => Ok(None),
+        Ok(_) => Ok(false),
     }
 }
 
-// Only a missing registration in a verifiable common repository is skippable.
-// A missing primary repository, bad config, or uncertain metadata stays fatal.
-pub(super) fn orphan_reason(target: &Path) -> Result<Option<String>, String> {
-    if target.file_name().is_none() {
-        return Ok(None);
-    }
-    let Some(registrations) = target.parent() else {
-        return Ok(None);
-    };
+// The common repository behind `<common>/worktrees/<name>`, if the target has that shape.
+pub(super) fn registration_common(target: &Path) -> Option<&Path> {
+    target.file_name()?;
+    let registrations = target.parent()?;
     if registrations.file_name() != Some(OsStr::new("worktrees")) {
+        return None;
+    }
+    registrations.parent()
+}
+
+// A repository is lost when nothing Git could recover remains: its directory is gone
+// while the parent is present (so not an unmounted volume), or only empty directories
+// remain, as macOS's periodic /tmp cleanup leaves them. Ambiguous paths are never lost.
+pub(super) fn lost_repository(common: &Path) -> Result<Option<String>, String> {
+    if !common.is_absolute()
+        || common.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+    {
         return Ok(None);
     }
-    let Some(common) = registrations.parent() else {
+    let metadata = match fs::symlink_metadata(common) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(common
+                .parent()
+                .filter(|parent| fs::symlink_metadata(parent).is_ok_and(|m| m.is_dir()))
+                .map(|_| format!("repository no longer exists: {}", display(common))));
+        }
+        Err(e) => return Err(format!("{}: {e}", display(common))),
+        Ok(metadata) => metadata,
+    };
+    if !metadata.is_dir() {
+        return Ok(None);
+    }
+    for (seen, entry) in walkdir::WalkDir::new(common)
+        .follow_links(false)
+        .into_iter()
+        .enumerate()
+    {
+        let Ok(entry) = entry else { return Ok(None) };
+        if seen > 10_000 || !entry.file_type().is_dir() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(format!(
+        "repository emptied, no Git files remain: {}",
+        display(common)
+    )))
+}
+
+// Skippable orphans: a missing registration in a verifiable common repository, or a
+// lost common repository. Bad config or uncertain metadata is never an orphan.
+pub(super) fn orphan_reason(target: &Path) -> Result<Option<String>, String> {
+    let Some(common) = registration_common(target) else {
         return Ok(None);
     };
+    if let Some(reason) = lost_repository(common)? {
+        return Ok(Some(reason));
+    }
     let common = match common.canonicalize() {
         Ok(common) => common,
         Err(_) => return Ok(None),
@@ -157,6 +214,21 @@ pub(super) fn discovered_repository(
         return Err(format!("{}: invalid .git metadata", display(path)));
     }
     Ok(repo)
+}
+
+// Container walks record unreadable checkouts and continue; cancellation still stops discovery.
+pub(super) fn walked_repository(
+    path: &Path,
+    skipped: &mut Skipped,
+    broken: &mut Broken,
+) -> Result<Option<(Repo, bool)>, String> {
+    match discovered_repository(path, skipped) {
+        Err(e) if !supervisor::cancelled() => {
+            broken.insert(path.to_owned(), e);
+            Ok(None)
+        }
+        result => result,
+    }
 }
 
 pub(super) fn repository(path: &Path) -> Result<Option<(Repo, bool)>, String> {
@@ -213,7 +285,8 @@ fn probe_repository(
     };
     if code != 0 {
         if let Some(marker) = marker {
-            if let Some(target) = missing_gitdir(marker)? {
+            if let Some(target) = gitfile_target(marker)? {
+                let missing = target_missing(&target)?;
                 if code == 128
                     && (err.starts_with(b"fatal: not a git repository")
                         || err.starts_with(b"fatal: gitfile does not point to a valid repository:"))
@@ -227,7 +300,9 @@ fn probe_repository(
                         }
                     }
                 }
-                return Err(format!("{}: .git points to missing Git metadata: {}; files left in place; inspect before recovering or removing this directory; {}", display(path), display(target), git::diagnostic(std::ffi::OsString::from_vec(err)).trim()));
+                if missing {
+                    return Err(format!("{}: .git points to missing Git metadata: {}; files left in place; inspect before recovering or removing this directory; {}", display(path), display(target), git::diagnostic(std::ffi::OsString::from_vec(err)).trim()));
+                }
             }
             return Err(format!(
                 "{}: corrupt or inaccessible repository: {}",
@@ -275,6 +350,7 @@ pub(super) fn select(
         repos: vec![],
         excluded: BTreeSet::new(),
         skipped: Skipped::new(),
+        broken: Broken::new(),
     };
     let mut seen = HashSet::new();
     let mut walked = HashSet::new();
@@ -318,7 +394,9 @@ pub(super) fn select(
                 continue;
             }
             if git::exists(&path.join(".git"))? {
-                if let Some((repo, linked)) = discovered_repository(&path, &mut result.skipped)? {
+                if let Some((repo, linked)) =
+                    walked_repository(&path, &mut result.skipped, &mut result.broken)?
+                {
                     if linked {
                         result.excluded.insert(repo.path);
                     } else if seen.insert(repo.path.clone()) {
@@ -328,7 +406,16 @@ pub(super) fn select(
                 continue;
             }
             let mut children = vec![];
-            for entry in fs::read_dir(&path).map_err(|e| format!("{}: {e}", display(&path)))? {
+            let entries = match fs::read_dir(&path) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    result
+                        .broken
+                        .insert(path.clone(), format!("cannot read directory: {e}"));
+                    continue;
+                }
+            };
+            for entry in entries {
                 let entry = entry.map_err(|e| e.to_string())?;
                 if entry.file_name() == ".git" {
                     continue;

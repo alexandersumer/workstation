@@ -547,19 +547,23 @@ fn run_inner(options: &Options, selection: Selection, started: Instant) -> Resul
     overview.flush().map_err(|e| e.to_string())?;
     drop(overview);
     let total = selection.repos.len();
+    let broken = selection.broken.len();
     if total == 0 {
+        let code = u8::from(broken > 0);
         if options.json {
             return Ok(crate::presentation::json(
-                &serde_json::json!({"schema_version":1,"operation":"git.reset","status":"completed","scope":crate::presentation::paths(&options.paths),"selection":options.selection,"results":[],"excluded":crate::presentation::paths(&selection.excluded),"skipped":super::discover::skipped_json(&selection.skipped),"summary":{"skipped":selection.skipped.len(),"succeeded":0,"failed":0,"cancelled":0,"elapsed_seconds":started.elapsed().as_secs_f64()}}),
-            ));
+                &serde_json::json!({"schema_version":1,"operation":"git.reset","status":if code == 0 {"completed"} else {"failed"},"scope":crate::presentation::paths(&options.paths),"selection":options.selection,"results":[],"excluded":crate::presentation::paths(&selection.excluded),"skipped":super::discover::skipped_json(&selection.skipped),"broken":super::discover::skipped_json(&selection.broken),"summary":{"skipped":selection.skipped.len(),"broken":selection.broken.len(),"succeeded":0,"failed":0,"cancelled":0,"elapsed_seconds":started.elapsed().as_secs_f64()}}),
+            )
+            .max(code));
         }
         writeln!(
             io::stdout(),
-            "Completed\n  No repositories to reset.\n  0 succeeded\n  0 failed\n  Elapsed {}",
+            "{}\n  No repositories to reset.\n  0 succeeded\n  0 failed\n  {broken} unreadable\n  Elapsed {}",
+            crate::presentation::status(if code == 0 {"Completed"} else {"Completed with failures"}, code != 0, false),
             crate::presentation::duration(started.elapsed())
         )
         .map_err(|e| e.to_string())?;
-        return Ok(0);
+        return Ok(code);
     }
     let mut history = crate::history::Run::begin(
         "git.reset",
@@ -746,7 +750,7 @@ fn run_inner(options: &Options, selection: Selection, started: Instant) -> Resul
     let code = if cancelled() || stopped > 0 {
         130
     } else {
-        u8::from(ok != total || !options.retry_blocked.is_empty())
+        u8::from(ok != total || !options.retry_blocked.is_empty() || !selection.broken.is_empty())
     };
     let retain = code != 0 || options.keep_logs;
     // Successful-run results never refer to diagnostics that have been deleted.
@@ -797,7 +801,7 @@ fn run_inner(options: &Options, selection: Selection, started: Instant) -> Resul
     };
     if options.json {
         if crate::presentation::json(
-            &serde_json::json!({"schema_version":1,"operation":"git.reset","run_id":history.id,"status":if code==0 {"completed"}else if code==130 {"interrupted"}else{"failed"},"scope":crate::presentation::paths(&options.paths),"selection":options.selection,"excluded":crate::presentation::paths(&selection.excluded),"skipped":super::discover::skipped_json(&selection.skipped),"results":result,"retry_blocked": options.retry_blocked,"diagnostics":if retain {Some(logs.to_string_lossy())}else{None},"summary":{"skipped":selection.skipped.len(),"succeeded":ok,"failed":total-ok-stopped,"retry_blocked":options.retry_blocked.len(),"cancelled":stopped,"elapsed_seconds":started.elapsed().as_secs_f64()}}),
+            &serde_json::json!({"schema_version":1,"operation":"git.reset","run_id":history.id,"status":if code==0 {"completed"}else if code==130 {"interrupted"}else{"failed"},"scope":crate::presentation::paths(&options.paths),"selection":options.selection,"excluded":crate::presentation::paths(&selection.excluded),"skipped":super::discover::skipped_json(&selection.skipped),"broken":super::discover::skipped_json(&selection.broken),"results":result,"retry_blocked": options.retry_blocked,"diagnostics":if retain {Some(logs.to_string_lossy())}else{None},"summary":{"skipped":selection.skipped.len(),"broken":selection.broken.len(),"succeeded":ok,"failed":total-ok-stopped,"retry_blocked":options.retry_blocked.len(),"cancelled":stopped,"elapsed_seconds":started.elapsed().as_secs_f64()}}),
         ) != 0
         {
             return Ok(1);
@@ -813,6 +817,10 @@ fn run_inner(options: &Options, selection: Selection, started: Instant) -> Resul
         .map_err(|e| e.to_string())?;
         if stopped > 0 {
             writeln!(out, "  {stopped} cancelled").map_err(|e| e.to_string())?;
+        }
+        if broken > 0 {
+            writeln!(out, "  {broken} unreadable (skipped; see above)")
+                .map_err(|e| e.to_string())?;
         }
         writeln!(
             out,

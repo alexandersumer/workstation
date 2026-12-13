@@ -139,6 +139,7 @@ struct Selection {
     candidates: Vec<Candidate>,
     protected: BTreeSet<PathBuf>,
     skipped: discover::Skipped,
+    broken: discover::Broken,
     // Repositories with no primary checkout to inspect, such as bare repositories.
     excluded: BTreeMap<PathBuf, String>,
     // Repositories whose probe failed; only collected when `tolerate_failures`.
@@ -157,6 +158,7 @@ fn select(
     let mut repos = BTreeMap::new();
     let mut walked = BTreeSet::new();
     let mut skipped = discover::Skipped::new();
+    let mut broken = discover::Broken::new();
     let mut explicit_paths = Vec::new();
     // Validate the entire scope before publication probes or mutation.
     for path in paths {
@@ -203,12 +205,19 @@ fn select(
             continue;
         }
         if git::exists(&p.join(".git"))? {
-            if let Some((repo, _)) = discover::discovered_repository(&p, &mut skipped)? {
+            if let Some((repo, _)) = discover::walked_repository(&p, &mut skipped, &mut broken)? {
                 repos.insert(repo.common, repo.path);
             }
             continue;
         }
-        for e in fs::read_dir(&p).map_err(|e| e.to_string())? {
+        let entries = match fs::read_dir(&p) {
+            Ok(entries) => entries,
+            Err(e) => {
+                broken.insert(p.clone(), format!("cannot read directory: {e}"));
+                continue;
+            }
+        };
+        for e in entries {
             let e = e.map_err(|e| e.to_string())?;
             if e.file_name() != ".git" && e.file_type().map_err(|e| e.to_string())?.is_dir() {
                 stack.push(e.path());
@@ -273,6 +282,7 @@ fn select(
             }
             if skipped
                 .keys()
+                .chain(broken.keys())
                 .any(|path| registration.path.starts_with(path))
             {
                 continue;
@@ -298,6 +308,7 @@ fn select(
         candidates,
         protected,
         skipped,
+        broken,
         excluded,
         failed,
     })
@@ -1792,6 +1803,7 @@ fn run_inner(args: &Args, json: bool) -> Result<u8, String> {
         );
     }
     discover::report_skipped(&selected.skipped)?;
+    discover::report_broken(&selected.broken)?;
     if !json || !selected.candidates.is_empty() {
         let mut overview: Box<dyn Write> = if json {
             Box::new(std::io::stderr())
@@ -2194,7 +2206,7 @@ fn run_inner(args: &Args, json: bool) -> Result<u8, String> {
     let code = if runtime::interrupted() {
         130
     } else {
-        u8::from(blocked > 0 || errors > 0 || interrupted > 0)
+        u8::from(blocked > 0 || errors > 0 || interrupted > 0 || !selected.broken.is_empty())
     };
     let status = if code == 130 {
         "interrupted"
@@ -2212,7 +2224,7 @@ fn run_inner(args: &Args, json: bool) -> Result<u8, String> {
     }
     if json {
         if presentation::json(
-            &serde_json::json!({"schema_version":2,"operation":"git.worktree.clean","run_id":history.as_ref().map(|r|&r.id),"status":status,"apply":args.apply,"policy":if args.strict {"strict"}else{"pragmatic"},"scope":if args.scope.scope.is_some(){presentation::paths(&scope.roots)}else if args.paths.is_empty(){vec![".".to_owned()]}else{presentation::paths(&args.paths)},"selection":scope.evidence(),"cutoff_unix_seconds":cutoff.and_then(|t|t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_secs_f64()),"not_selected":unselected,"protected":presentation::paths(&selected.protected),"skipped":discover::skipped_json(&selected.skipped),"results":results,"summary":{"skipped":selected.skipped.len(),"removed":removed,"would_remove":would_remove,"protected_worktrees":protected_worktrees,"workers":workers,"blocked":blocked,"failed":failed,"unverified":unverified,"errors":errors,"interrupted":interrupted,"elapsed_seconds":started.elapsed().as_secs_f64()}}),
+            &serde_json::json!({"schema_version":2,"operation":"git.worktree.clean","run_id":history.as_ref().map(|r|&r.id),"status":status,"apply":args.apply,"policy":if args.strict {"strict"}else{"pragmatic"},"scope":if args.scope.scope.is_some(){presentation::paths(&scope.roots)}else if args.paths.is_empty(){vec![".".to_owned()]}else{presentation::paths(&args.paths)},"selection":scope.evidence(),"cutoff_unix_seconds":cutoff.and_then(|t|t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_secs_f64()),"not_selected":unselected,"protected":presentation::paths(&selected.protected),"skipped":discover::skipped_json(&selected.skipped),"broken":discover::skipped_json(&selected.broken),"results":results,"summary":{"skipped":selected.skipped.len(),"broken":selected.broken.len(),"removed":removed,"would_remove":would_remove,"protected_worktrees":protected_worktrees,"workers":workers,"blocked":blocked,"failed":failed,"unverified":unverified,"errors":errors,"interrupted":interrupted,"elapsed_seconds":started.elapsed().as_secs_f64()}}),
         ) != 0
         {
             return Ok(1);
@@ -2535,8 +2547,8 @@ fn inventory(
     };
     let excluded = entries(&selected.excluded);
     let failed = entries(&selected.failed);
-    let incomplete = incomplete || !failed.is_empty();
-    let result = serde_json::json!({"schema_version":1,"operation":"git.worktree.inventory","status":if incomplete {"incomplete"}else{"completed"},"selection":scope.evidence(),"results":results,"primary_checkouts":presentation::paths(&selected.protected),"primary_inventory":primary_inventory,"orphans":orphans,"excluded":excluded,"failed":failed,"not_selected":unselected});
+    let incomplete = incomplete || !failed.is_empty() || !selected.broken.is_empty();
+    let result = serde_json::json!({"schema_version":1,"operation":"git.worktree.inventory","status":if incomplete {"incomplete"}else{"completed"},"selection":scope.evidence(),"results":results,"primary_checkouts":presentation::paths(&selected.protected),"primary_inventory":primary_inventory,"orphans":orphans,"broken":discover::skipped_json(&selected.broken),"excluded":excluded,"failed":failed,"not_selected":unselected});
     if json {
         if presentation::json(&result) != 0 {
             return Ok(1);
@@ -2621,6 +2633,8 @@ struct Orphan {
     registration: PathBuf,
     identity: (u64, u64),
     marker: Vec<u8>,
+    // The common repository itself is gone or emptied, so no Git lock or registry exists.
+    lost: bool,
 }
 impl Orphan {
     fn inspect(path: &Path) -> Result<Self, String> {
@@ -2645,17 +2659,19 @@ impl Orphan {
                 "orphan common repository or missing registration cannot be verified".into(),
             );
         }
-        let common = registration
-            .parent()
-            .and_then(|p| p.parent())
-            .ok_or("orphan common repository missing")?
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
-        let registrations = list(&common)?;
-        if registrations
-            .iter()
-            .any(|r| r.path == path || r.path.starts_with(path))
-            || common.starts_with(path)
+        let raw_common = discover::registration_common(&registration)
+            .ok_or("orphan common repository missing")?;
+        let lost = discover::lost_repository(raw_common)?.is_some();
+        let common = if lost {
+            raw_common.to_owned()
+        } else {
+            raw_common.canonicalize().map_err(|e| e.to_string())?
+        };
+        if common.starts_with(path)
+            || (!lost
+                && list(&common)?
+                    .iter()
+                    .any(|r| r.path == path || r.path.starts_with(path)))
         {
             return Err("orphan overlaps a registered worktree or Git metadata".into());
         }
@@ -2670,7 +2686,15 @@ impl Orphan {
             registration,
             identity,
             marker,
+            lost,
         })
+    }
+    // Whether Git could again reach this orphan through its registration or repository.
+    fn registered(&self) -> Result<bool, String> {
+        if self.lost {
+            return Ok(discover::lost_repository(&self.common)?.is_none());
+        }
+        git::exists(&self.registration)
     }
     fn execute(
         &self,
@@ -2686,14 +2710,17 @@ impl Orphan {
         let age = self.age.evidence();
         let mut removal_attempted = false;
         let outcome = (|| -> Result<(), String> {
-            let _lock = if locked {
+            let _lock = if locked || self.lost {
                 None
             } else {
                 Some(lock::acquire(&self.common)?)
             };
-            operation_state(&self.common, &self.common, false)?;
+            if !self.lost {
+                operation_state(&self.common, &self.common, false)?;
+            }
             let fresh = Self::inspect(&self.path)?;
-            if fresh.common != self.common
+            if fresh.lost != self.lost
+                || fresh.common != self.common
                 || fresh.registration != self.registration
                 || fresh.identity != self.identity
                 || fresh.marker != self.marker
@@ -2727,20 +2754,22 @@ impl Orphan {
                 if !m.is_dir()
                     || (m.dev(), m.ino()) != self.identity
                     || fs::read(moved.join(".git")).map_err(|e| e.to_string())? != self.marker
-                    || git::exists(&self.registration)?
+                    || self.registered()?
                 {
                     return Err("orphan changed while quarantining; refusing deletion".into());
                 }
                 orphan_topology(&moved)?;
-                operation_state(&self.common, &self.common, false)?;
+                if !self.lost {
+                    operation_state(&self.common, &self.common, false)?;
+                }
                 if runtime::cancelled() {
                     return Err("interrupted before quarantined removal".into());
                 }
                 fs::remove_dir_all(&moved).map_err(|e| e.to_string())?;
                 if git::exists(&self.path)?
                     || git::exists(&moved)?
-                    || git::exists(&self.registration)?
-                    || list(&self.common)?.iter().any(|r| r.path == self.path)
+                    || self.registered()?
+                    || (!self.lost && list(&self.common)?.iter().any(|r| r.path == self.path))
                 {
                     return Err(
                         "orphan removal did not verify; directory or registration remains".into(),

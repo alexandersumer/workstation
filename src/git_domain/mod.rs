@@ -231,22 +231,24 @@ pub(crate) fn run(mut cli: ResetArgs, json: bool) -> u8 {
             .retain(|r| !resolved.protected_target(&r.path));
         selection.excluded.retain(|p| !resolved.excluded(p));
         selection.skipped.retain(|p, _| !resolved.excluded(p));
+        selection.broken.retain(|p, _| !resolved.excluded(p));
         if options.negotiation_tip.is_some() && selection.repos.len() != 1 {
             return Err("--negotiation-tip requires exactly one selected checkout".into());
         }
         discover::report_skipped(&selection.skipped)?;
+        discover::report_broken(&selection.broken)?;
         Ok(selection)
     }) {
         Ok(selection) if options.list => {
             let result = serde_json::json!({"schema_version":1,"operation":"git.reset.inspect",
                 "scope":crate::presentation::paths(&options.paths),"checkouts":crate::presentation::paths(selection.repos.iter().map(|r| &r.path)),
-                "excluded":crate::presentation::paths(&selection.excluded),"skipped":discover::skipped_json(&selection.skipped),"status":if crate::runtime::interrupted() {"interrupted"} else {"completed"}});
+                "excluded":crate::presentation::paths(&selection.excluded),"skipped":discover::skipped_json(&selection.skipped),"broken":discover::skipped_json(&selection.broken),"status":if crate::runtime::interrupted() {"interrupted"} else if selection.broken.is_empty() {"completed"} else {"failed"}});
             if json {
                 let written = crate::presentation::json(&result);
                 return if written == 0 && crate::runtime::interrupted() {
                     130
                 } else {
-                    written
+                    written.max(u8::from(!selection.broken.is_empty()))
                 };
             }
             for r in selection.repos {
@@ -268,7 +270,7 @@ pub(crate) fn run(mut cli: ResetArgs, json: bool) -> u8 {
             if crate::runtime::cancelled() {
                 130
             } else {
-                0
+                u8::from(!selection.broken.is_empty())
             }
         }
         Ok(selection) => supervisor::run(&options, selection, started),

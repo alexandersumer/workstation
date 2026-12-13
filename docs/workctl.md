@@ -302,10 +302,13 @@ collisions block reset. Replaced branch tips are backed up under
 `refs/home-reset-backups/`; detached-HEAD commits receive no additional backup.
 Other local branches and linked worktrees are preserved. A batch has no automatic
 rollback: earlier changes may remain when a later checkout fails.
-Workspace discovery reports and skips orphaned linked worktrees with missing
-registrations when their common repository can still be verified. Their files
-remain untouched, and other targets continue. Explicit orphan targets and other
-invalid metadata still stop discovery before any mutations. Cleanup uses the
+Workspace discovery reports and skips orphaned linked worktrees: a missing
+registration in a verifiable common repository, or a lost common repository
+(gone, or emptied to bare directories as macOS /tmp cleanup leaves it). Their
+files remain untouched, and other targets continue. Any other checkout Git cannot
+open, and any unreadable directory, is reported as unreadable and skipped; the
+other targets still run and the command exits 1. Explicit orphan targets and
+explicit invalid metadata stop discovery before any mutations. Cleanup uses the
 same default discovery policy. Reset never deletes orphans; cleanup requires the
 separate [orphan-removal options](#abandoned-operations-and-orphan-directories).
 Recovery commands select the affected checkout explicitly and quote paths and
@@ -411,7 +414,8 @@ Recovery refs preserve commits, including recorded autostashes; they do not capt
 additional uncommitted files.
 
 `--remove-orphans --discard-all-local` separately allows directories whose gitfile points
-to a missing registration in a verified common repository. Preview first. Uncertain,
+to a missing registration in a verified common repository, or into a lost common
+repository. Preview first. Uncertain,
 symlinked, relative/ambiguous, malformed, nested-repository, and submodule layouts stay
 blocked. Orphan removal explicitly reports that commit recovery is unavailable. It
 quarantines and revalidates the directory before removal. An uncertain quarantine is
