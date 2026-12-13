@@ -55,12 +55,23 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:24]
 
 
+TWG_ENV = {"TWG_AGENT_DEFAULTS": "1", "NO_COLOR": "1", "TERM": "dumb"}
+refreshed = False
+
+
+def run_twg(args, timeout):
+    return subprocess.run([TWG, *args], env={**os.environ, **TWG_ENV}, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=timeout)
+
+
 def provider_json(args):
-    result = subprocess.run(
-        [TWG, *args, "-o", "json", "--output-summary", "none"],
-        env={**os.environ, "TWG_AGENT_DEFAULTS": "1", "NO_COLOR": "1", "TERM": "dumb"},
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=12,
-    )
+    global refreshed
+    result = run_twg([*args, "-o", "json", "--output-summary", "none"], 12)
+    if result.returncode == 77 and not refreshed:
+        # A lapsed OAuth token fails every alert query; one non-interactive refresh recovers it.
+        refreshed = True
+        if run_twg(["auth", "refresh", "--force", "-o", "json"], 30).returncode == 0:
+            result = run_twg([*args, "-o", "json", "--output-summary", "none"], 12)
     try:
         payload = json.loads(result.stdout)
     except json.JSONDecodeError as error:

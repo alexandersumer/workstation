@@ -115,6 +115,26 @@ class ResumeTests(unittest.TestCase):
             self.assertEqual(queue("/fixture", "resume")["recheck"], [gate])
 
 
+class RobustnessAuthTests(unittest.TestCase):
+    def test_a_lapsed_token_is_refreshed_once_and_the_query_retried(self):
+        provider_json = ROBUSTNESS["provider_json"]
+        calls = []
+        outcomes = iter([(77, '{"error": {"code": "AUTH_INVALID"}}'), (0, "{}"), (0, '{"items": []}'),
+                         (77, '{"error": {"code": "AUTH_INVALID"}}')])
+
+        def run_twg(args, _timeout):
+            calls.append(args[:2])
+            code, stdout = next(outcomes)
+            return subprocess.CompletedProcess(args, code, stdout, "")
+
+        with patch.dict(provider_json.__globals__, run_twg=run_twg, refreshed=False):
+            self.assertEqual(provider_json(["opsgenie", "alert"]), {"items": []})
+            with self.assertRaisesRegex(ROBUSTNESS["IncompleteScan"], "AUTH_INVALID"):
+                provider_json(["opsgenie", "alert"])
+        self.assertEqual(calls, [["opsgenie", "alert"], ["auth", "refresh"], ["opsgenie", "alert"],
+                                 ["opsgenie", "alert"]])
+
+
 class RobustnessTests(unittest.TestCase):
     def setUp(self):
         self.scan = ROBUSTNESS["scan"]
