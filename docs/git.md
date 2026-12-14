@@ -51,7 +51,9 @@ Preserve and inspect its files before deciding whether to
 reconstruct its worktree or remove the leftover directory; a missing registration
 can prevent `git worktree repair` from recovering it.
 
-The existing reset policy is preserved: tracked/index changes, dirty submodules,
+Tracked changes whose content already equals the fetched target hold no local work,
+so reset continues past them. Otherwise the existing reset policy is preserved:
+tracked/index changes, dirty submodules,
 unfinished Git operations, unexpected masked tracked paths, and untracked or ignored
 paths that collide with either target tree cause refusal. So does a populated
 submodule directory that a target would replace with a file or directory, because
