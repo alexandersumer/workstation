@@ -771,6 +771,7 @@ fn optional_lanes_join_the_watchdog_when_they_start() {
         ("robustness", 900),
         ("browser", 1800),
         ("inbox", 1800),
+        ("audit", 3600),
     ] {
         let factory = Factory::new();
         let initial = factory.run(&["status"]);
