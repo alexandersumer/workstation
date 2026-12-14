@@ -18,17 +18,25 @@ Use the Rust helper to configure that for this checkout:
 cargo run -- install-git-hooks
 ```
 
-Each hook delegates to Rust:
+The tracked hooks run in every linked worktree:
 
 | Hook | Command | Purpose |
 | --- | --- | --- |
 | `pre-commit` | `cargo run -- pre-commit` | Check the staged snapshot before a commit |
 | `pre-merge-commit` | `cargo run -- pre-commit` | Check the merged snapshot before an automatic merge commit, which skips `pre-commit` |
+| `post-commit` | Print the finish command | Remind detached worktrees how to publish |
 | `pre-push` | `cargo run -- pre-push` | Allow only a published fast-forward of `origin/main` |
 
 ## Publishing
 
-This repository publishes directly to `origin/main`, without branches or pull requests on `origin`:
+Run `./task start PATH` to fetch main and create a detached worktree. In that checkout,
+stage the task files and run `./task finish -m 'subject'`. Omit `-m` to publish existing
+commits or resume verification. Finish merges concurrent work with hooks enabled,
+retries up to twice if main moves, and leaves conflicts for resolution in the task
+checkout. It watches the push workflow for the published SHA for up to 20 minutes,
+even when primary sync is blocked. A CI failure leaves the published commit in place.
+
+The underlying fast-forward publisher remains available separately:
 
 ```bash
 cargo run -- publish
@@ -38,7 +46,7 @@ Run it from the checkout that holds the validated commits. It refuses to run wit
 
 The pre-push hook enforces the same rule for every push to `origin`: it rejects any ref other than `main`, deletions, non-fast-forward updates, and a push that did not come from `publish`. Pushes to other remotes are not restricted.
 
-Git intentionally does not auto-enable arbitrary hooks from a freshly cloned checkout for security reasons. A fresh checkout therefore needs one local setup step (`cargo run -- install-git-hooks`) before hooks will run. After that, hooks are enabled for that checkout.
+Git intentionally does not auto-enable arbitrary hooks from a freshly cloned checkout for security reasons. On a fresh checkout, `./task start PATH` runs `cargo run -- install-git-hooks` if no hooks path is configured. It leaves custom hook paths alone.
 
 ## Acceptance criteria
 

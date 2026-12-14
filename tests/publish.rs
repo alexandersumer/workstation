@@ -412,3 +412,106 @@ fn installed_hook_rejects_a_bare_push_and_accepts_publish() {
     assert_eq!(f.origin_tip(), commit);
     assert_eq!(f.canonical_head(), commit);
 }
+
+fn executable(path: PathBuf, contents: &str) {
+    fs::write(&path, contents).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+impl Fixture {
+    fn setup_task(&self) -> PathBuf {
+        executable(self.canonical.join("task"), include_str!("../task"));
+        let hooks = self.canonical.join(".githooks");
+        fs::create_dir(&hooks).unwrap();
+        for hook in ["pre-commit", "pre-merge-commit"] {
+            executable(hooks.join(hook), "#!/bin/sh\necho checked >> .checks\n");
+        }
+        executable(
+            hooks.join("pre-push"),
+            &format!("#!/bin/sh\nexec '{BIN}' pre-push \"$@\"\n"),
+        );
+        git(&self.canonical, &["add", "task", ".githooks"]);
+        git(&self.canonical, &["commit", "-m", "install"]);
+        git(&self.canonical, &["push", "origin", "main"]);
+        git(&self.canonical, &["config", "core.hooksPath", ".githooks"]);
+        executable(
+            self.temp.path().join("cargo"),
+            &format!("#!/bin/sh\nexec '{BIN}' publish\n"),
+        );
+        executable(
+            self.temp.path().join("gh"),
+            r#"#!/bin/sh
+case "$*" in
+    "run list --commit $(git rev-parse HEAD) "*) echo 123 ;;
+    "run watch 123 --exit-status"*) touch .watched; test ! -f .fail ;;
+    *) exit 1 ;;
+esac
+"#,
+        );
+        let path = self.temp.path().join("new task");
+        let output = self.run_task(&self.canonical, &["start", path.to_str().unwrap()]);
+        assert!(output.status.success(), "{}", text(&output));
+        path
+    }
+
+    fn run_task(&self, dir: &Path, args: &[&str]) -> Output {
+        env(Command::new("./task").current_dir(dir))
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.temp.path().display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .args(args)
+            .output()
+            .unwrap()
+    }
+}
+
+#[test]
+fn task_integrates_validates_publishes_and_watches_the_merged_commit() {
+    let f = Fixture::new();
+    let dir = f.setup_task();
+    assert_eq!(git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
+    let theirs = f.concurrent_push("theirs");
+    fs::write(dir.join("mine"), "change").unwrap();
+    git(&dir, &["add", "mine"]);
+    let output = f.run_task(&dir, &["finish", "-m", "mine"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(git(&dir, &["rev-parse", "HEAD^2"]), theirs);
+    assert_eq!(f.origin_tip(), f.canonical_head());
+    assert_eq!(
+        fs::read_to_string(dir.join(".checks")).unwrap(),
+        "checked\nchecked\n"
+    );
+    assert!(dir.join(".watched").exists());
+    assert!(f.canonical.join("mine").exists());
+
+    fs::write(f.canonical.join("file"), "local").unwrap();
+    let next = f.commit(&dir, "more");
+    let output = f.run_task(&dir, &["finish"]);
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output));
+    assert_eq!(f.origin_tip(), next);
+    assert_eq!(
+        fs::read_to_string(f.canonical.join("file")).unwrap(),
+        "local"
+    );
+    fs::write(dir.join(".fail"), "").unwrap();
+    assert_eq!(f.run_task(&dir, &["finish"]).status.code(), Some(1));
+}
+
+#[test]
+fn task_leaves_conflicts_for_resolution_without_pushing() {
+    let f = Fixture::new();
+    let dir = f.setup_task();
+    let theirs = f.concurrent_push("file");
+    fs::write(dir.join("file"), "mine").unwrap();
+    git(&dir, &["add", "file"]);
+    let output = f.run_task(&dir, &["finish", "-m", "mine"]);
+    assert!(!output.status.success(), "{}", text(&output));
+    assert_eq!(git(&dir, &["rev-parse", "MERGE_HEAD"]), theirs);
+    assert_eq!(f.origin_tip(), theirs);
+    assert!(!dir.join(".watched").exists());
+}

@@ -96,10 +96,10 @@ Enable the Git hooks with `cargo run -- install-git-hooks`. Each commit then run
 This checks formatting, compilation, tests, and skill validation. Installation
 drift is checked separately and does not block commits.
 
-Publish with `cargo run -- publish`. It pushes a fast-forward of `origin/main`,
-verifies the remote tip, and fast-forwards the primary checkout. The pre-push
-hook rejects every other push to `origin`, so this repository has no branches
-or pull requests there.
+Run `./task start PATH` to create a detached worktree from fresh `origin/main`.
+In that worktree, stage the intended files and run `./task finish -m 'subject'`
+(or `./task finish` for committed work). It integrates concurrent changes, publishes
+directly to main, syncs the primary checkout and watches GitHub Actions. No PRs.
 
 See [Development and verification](docs/development.md) for check commands,
 architecture, and reset benchmarks. For isolated installation verification, see

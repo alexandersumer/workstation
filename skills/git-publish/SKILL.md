@@ -3,6 +3,8 @@ name: git-publish
 description: Commit, push, and open a ready-for-review PR for the current changes, then drive its CI and review comments to green. Use when asked to publish the current changes as a pull request; use git-publish-to-origin to push without one.
 ---
 
+First check the repository's publishing instructions. For a direct-to-main repository, use `git-publish-to-origin` and stop before the PR workflow below. In workstation, run `./task finish` from the detached task worktree after committing. If the user explicitly requires a PR there, surface the conflict before publishing.
+
 Commit current staged, unstaged, and relevant untracked changes, push to `origin`, then create or report a ready-for-review pull request to the resolved PR destination branch.
 
 Invoking this skill authorizes the git writes publishing needs: stage intended changes, commit, create a branch when needed, push, and create the PR. Ask for permission only when the changes are incoherent, risky, or ambiguous.

@@ -1,0 +1,4 @@
+#!/bin/sh
+if ! git symbolic-ref -q HEAD >/dev/null; then
+    echo 'Workstation publishes directly to origin/main. Run ./task finish to publish, sync and verify CI.' >&2
+fi

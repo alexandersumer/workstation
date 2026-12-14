@@ -5,6 +5,8 @@ description: "Commit and push the intended changes directly to origin without op
 
 Follow repository instructions for the worktree, destination, validation, and publish command. A repository-defined direct-publish workflow takes precedence over the generic path below. A request to publish directly authorizes the normal commits and non-force push for the identified change and destination.
 
+For workstation itself, use `./task start PATH` for new work and `./task finish -m 'subject'` after staging. Omit `-m` for existing commits. This covers integration, publishing, sync and CI. Respect local-only requests.
+
 ## Publish
 
 1. Identify the requested changes and exact destination. Inspect HEAD, status, staged and unstaged changes, upstream, and every push URL for origin. Require exactly one verified push URL. For the generic path, use the current named branch on origin unless the user specifies another ref. A default branch is a valid destination. A detached HEAD needs an explicit or repository-defined destination.
