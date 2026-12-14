@@ -18,6 +18,14 @@ Then continue independent work.
 
 Never substitute another route to Chrome. That rules out AppleScript, `osascript`, System Events, `open -a "Google Chrome"`, and the Chrome DevTools MCP, which launches a separate Chrome profile that isn't signed in. It also rules out attaching DevTools to the Work profile with `--autoConnect`, `--browser-url`, or remote debugging, which would bypass the policy. These take over the user's screen and still lack the Work session.
 
+## Rovo Mate's browser for Atlassian Cloud
+
+For pages on `*.atlassian.net` (Jira, Confluence, Atlas), drive Rovo Mate's built-in browser, where the user is signed in. Follow `.agents/skills/rovo-mate-browser-control/SKILL.md` in `rovo-chat-desktop`: run the CLI from that checkout with `--as Claude`, `open` a tab, and pass its `tabId` on every command. The route is opt-in (Settings > "Browser control for other agents"), loopback-only with a per-launch token, and acts only in the Topic on screen, so the user watches each step.
+
+- "No Rovo app is serving the browser API", `no_topic_showing` or `browser_use_off`: make it one ask (open Rovo Mate, turn the setting on, or show a Topic) and continue other work.
+- Read back the account on the page before acting, and ask before anything that submits, sends, or deletes.
+- Other sites, including Bitbucket and Spinnaker, are signed out there: use the steps above instead.
+
 ## The app's built-in browser
 
 The Browser pane (`mcp__Claude_Browser__preview_*`) is a separate route, controlled by the organization's Built-in browser capability rather than the Claude in Chrome policy. Here it is limited to localhost: `preview_start` on an external URL returns "cannot open or act on external (non-localhost) sites in the preview — disabled by the user's organization administrator" (2026-12-10). Treat that as fixed for the session and don't retry.
