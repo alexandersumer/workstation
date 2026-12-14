@@ -302,12 +302,8 @@ fn vacant_clone_reset_initializes_checkout_and_saves_the_old_branch_tip() {
 }
 
 #[test]
-fn vacant_clone_reset_refuses_worktree_entries_operation_markers_and_staged_deletions() {
+fn vacant_clone_reset_refuses_operation_markers_index_locks_and_staged_deletions() {
     for (state, expected) in [
-        (
-            "local-file",
-            "Git index is missing and checkout contains local entries",
-        ),
         ("operation", "Git operation in progress"),
         ("index-lock", "Git index is locked"),
         ("staged-deletion", "Tracked changes"),
@@ -316,10 +312,6 @@ fn vacant_clone_reset_refuses_worktree_entries_operation_markers_and_staged_dele
         let repo = f.clone_without_checkout();
         git(&repo, &["update-ref", "refs/remotes/origin/main", &f.old]);
         match state {
-            "local-file" => {
-                fs::write(repo.join("keep"), "precious").unwrap();
-                fs::write(repo.join(".git/info/exclude"), "keep\n").unwrap();
-            }
             "operation" => fs::write(repo.join(".git/MERGE_HEAD"), &f.old).unwrap(),
             "index-lock" => fs::write(repo.join(".git/index.lock"), "lock").unwrap(),
             "staged-deletion" => {
@@ -332,7 +324,6 @@ fn vacant_clone_reset_refuses_worktree_entries_operation_markers_and_staged_dele
         assert_eq!(git(&repo, &["rev-parse", "origin/main"]), f.old);
         assert!(!repo.join("file").exists());
         match state {
-            "local-file" => assert_eq!(fs::read_to_string(repo.join("keep")).unwrap(), "precious"),
             "index-lock" => assert_eq!(
                 fs::read_to_string(repo.join(".git/index.lock")).unwrap(),
                 "lock"
@@ -341,6 +332,88 @@ fn vacant_clone_reset_refuses_worktree_entries_operation_markers_and_staged_dele
             _ => (),
         }
     }
+}
+
+#[test]
+fn vacant_clone_with_local_entries_completes_the_interrupted_checkout() {
+    for state in ["untracked", "partial-checkout"] {
+        let f = Fixture::new();
+        let repo = f.clone_without_checkout();
+        match state {
+            "untracked" => {
+                fs::write(repo.join("keep"), "precious").unwrap();
+                fs::write(repo.join(".git/info/exclude"), "keep\n").unwrap();
+            }
+            "partial-checkout" => fs::write(repo.join("file"), "initial\n").unwrap(),
+            _ => unreachable!(),
+        }
+        let out = f.run(&repo, &[]);
+        success(&out);
+        assert!(fs::read_to_string(logs(&out).join("0001.log"))
+            .unwrap()
+            .contains("Rebuilt missing Git index"));
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), f.new);
+        assert_eq!(fs::read_to_string(repo.join("file")).unwrap(), "updated\n");
+        if state == "untracked" {
+            assert_eq!(fs::read_to_string(repo.join("keep")).unwrap(), "precious");
+        }
+    }
+}
+
+#[test]
+fn vacant_clone_with_changed_tracked_files_rebuilds_the_index_and_refuses() {
+    let f = Fixture::new();
+    let repo = f.clone_without_checkout();
+    fs::write(repo.join("file"), "precious").unwrap();
+    failure(&f.run(&repo, &[]), "tracked path(s) differ from HEAD");
+    assert_eq!(fs::read_to_string(repo.join("file")).unwrap(), "precious");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), f.old);
+    // The rebuilt index makes the real local change visible.
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "M file");
+}
+
+#[test]
+fn remote_without_fetch_refspec_gains_the_target_mapping_and_resets() {
+    let f = Fixture::new();
+    git(&f.repo, &["reset", "--hard", &f.old]);
+    git(&f.repo, &["config", "--unset-all", "remote.origin.fetch"]);
+    success(&f.run(&f.repo, &[]));
+    assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.new);
+    assert_eq!(
+        git(&f.repo, &["rev-parse", "refs/remotes/origin/main"]),
+        f.new
+    );
+    assert_eq!(
+        git(&f.repo, &["config", "--get-all", "remote.origin.fetch"]),
+        "+refs/heads/main:refs/remotes/origin/main"
+    );
+    assert_eq!(git(&f.repo, &["rev-parse", "@{upstream}"]), f.new);
+}
+
+#[test]
+fn checkout_borrowing_from_an_incomplete_alternate_refuses_before_changing_files() {
+    let f = Fixture::new();
+    git(&f.repo, &["reset", "--hard", &f.old]);
+    // The alternate advertises the new commit but lacks its blob, as a
+    // blob:none partial clone does, so fetch sends nothing for it.
+    let borrowed = f.temp.path().join("borrowed.git");
+    git(f.temp.path(), &["init", "--bare", origin_arg(&borrowed)]);
+    let source = format!("file://{}", f.origin.display());
+    git(&borrowed, &["fetch", &source, "main:refs/heads/main"]);
+    let blob = git(&borrowed, &["rev-parse", "main:file"]);
+    fs::remove_file(borrowed.join("objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    fs::write(
+        f.repo.join(".git/objects/info/alternates"),
+        format!("{}\n", borrowed.join("objects").display()),
+    )
+    .unwrap();
+    failure(&f.run(&f.repo, &[]), "refusing reset before changing files");
+    assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.old);
+    assert_eq!(
+        fs::read_to_string(f.repo.join("file")).unwrap(),
+        "initial\n"
+    );
+    assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
 }
 
 #[test]
@@ -355,7 +428,7 @@ fn vacant_clone_reset_rechecks_after_fetch_and_preserves_late_collisions() {
         f.with_shim(&mut command, &shim);
         let out = command.output().unwrap();
         let expected = if trigger == "fetch" {
-            "Git index is missing and checkout contains local entries"
+            "Vacant checkout changed during fetch"
         } else {
             "would be overwritten"
         };

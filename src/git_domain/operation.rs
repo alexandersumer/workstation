@@ -122,7 +122,7 @@ impl Operation {
         }
         Ok(())
     }
-    fn vacant_head(&self) -> Result<Option<String>, String> {
+    fn vacant_head(&self) -> Result<Option<Vacant>, String> {
         if git::exists(&self.git.metadata("index"))? {
             return Ok(None);
         }
@@ -137,19 +137,48 @@ impl Operation {
         if git::exists(&self.git.metadata("index.lock"))? {
             return Err("Git index is locked; refusing to initialize checkout".into());
         }
+        let mut entries = false;
         for entry in fs::read_dir(&self.git.cwd).map_err(|e| e.to_string())? {
             if entry.map_err(|e| e.to_string())?.file_name() != ".git" {
                 // A genuinely empty HEAD is already handled by normal reset checks.
                 if self.git.call(&["ls-tree", "-z", &head])?.is_empty() {
                     return Ok(None);
                 }
-                return Err(
-                    "Git index is missing and checkout contains local entries; refusing to initialize checkout"
-                        .into(),
-                );
+                entries = true;
+                break;
             }
         }
-        Ok(Some(head))
+        Ok(Some(Vacant { head, entries }))
+    }
+    /// Finishes an interrupted checkout: rebuilds the lost index from HEAD,
+    /// refuses if any present tracked path differs from HEAD, then writes only
+    /// the tracked files that are missing. Existing files are never replaced.
+    fn complete_checkout(&self, head: &str, local_only: bool) -> Result<(), String> {
+        self.git
+            .call(&["read-tree", "--no-recurse-submodules", head])?;
+        // Exit 1 only reports entries that need updating; diff-files decides.
+        self.git.optional(&["update-index", "-q", "--refresh"])?;
+        let changed = self.git.call(&[
+            "diff-files",
+            "--name-only",
+            "-z",
+            "--diff-filter=d",
+            "--ignore-submodules=all",
+        ])?;
+        let changed = changed.split(|b| *b == 0).filter(|p| !p.is_empty()).count();
+        if changed > 0 {
+            return Err(format!(
+                "Git index was missing; rebuilt it from HEAD, but {changed} tracked path(s) differ from HEAD: refusing reset; inspect with: git -C {} -c core.fsmonitor=false status --short",
+                crate::presentation::shell_arg(self.git.cwd.as_os_str())
+            ));
+        }
+        checkout_action(
+            &self.git,
+            local_only,
+            &["checkout-index", "--all", "--quiet"],
+        )?;
+        println!("Rebuilt missing Git index and restored missing tracked files at {head}");
+        Ok(())
     }
     fn tree(&self, target: &str) -> Result<(), String> {
         self.clean()?;
@@ -586,8 +615,25 @@ impl Operation {
             super::object_id(&oid).map_err(|_| "Remote advertised an invalid commit object ID")?;
         let specs = self
             .git
-            .text(&["config", "--get-all", &format!("remote.{remote}.fetch")])?;
-        let destination = fetch_destination(&specs, &full)?;
+            .optional(&["config", "--get-all", &format!("remote.{remote}.fetch")])?
+            .map(git::reference_text)
+            .transpose()?;
+        let destination = match specs {
+            Some(specs) => fetch_destination(&specs, &full)?,
+            None => {
+                // Probe clones can lack a fetch refspec, and Git only tracks
+                // an upstream through one. Add the target branch's mapping.
+                let destination = format!("refs/remotes/{remote}/{branch}");
+                self.git.call(&[
+                    "config",
+                    "--add",
+                    &format!("remote.{remote}.fetch"),
+                    &format!("+{full}:{destination}"),
+                ])?;
+                println!("Added missing fetch refspec: +{full}:{destination}");
+                destination
+            }
+        };
         let local_ref = format!("refs/heads/{branch}");
         self.check_target_refs(&[&destination, &local_ref])?;
         self.status.target = Some(format!("{remote}/{branch} ({})", &oid[..oid.len().min(12)]));
@@ -681,12 +727,27 @@ impl Operation {
         let old = local_tip()?;
         let mut promisors = self.promisor_remotes(remote, redirect)?;
         let partial = !promisors.is_empty();
-        if partial {
-            let mut trees = vec![oid.as_str()];
-            trees.extend(old.as_deref().filter(|old| *old != oid));
-            if let Some(head) = vacant_head.as_deref().filter(|head| !trees.contains(head)) {
-                trees.push(head);
+        let mut trees = vec![oid.as_str()];
+        trees.extend(old.as_deref().filter(|old| *old != oid));
+        if let Some(head) = vacant_head
+            .as_ref()
+            .map(|vacant| vacant.head.as_str())
+            .filter(|head| !trees.contains(head))
+        {
+            trees.push(head);
+        }
+        if !partial && git::exists(&self.git.metadata("objects/info/alternates"))? {
+            // Borrowed objects may come from a partial clone that this
+            // checkout cannot fetch through. Refuse before changing files.
+            let missing = self.git.missing_blobs(&self.checkout_blobs(&trees)?)?;
+            let count = missing.iter().filter(|b| **b == b'\n').count();
+            if count > 0 {
+                return Err(format!(
+                    "{count} checkout object(s) are missing here and in the repositories this checkout borrows from (objects/info/alternates); refusing reset before changing files"
+                ));
             }
+        }
+        if partial {
             self.hydrate_checkout(&trees, &mut promisors, fetch_stderr)?;
             if self
                 .git
@@ -706,26 +767,31 @@ impl Operation {
             oid: oid.clone(),
             upstream: destination.clone(),
         };
-        if let Some(head) = vacant_head.as_deref() {
-            if self.vacant_head()?.as_deref() != Some(head) {
+        if let Some(vacant) = vacant_head.as_ref() {
+            let head = vacant.head.as_str();
+            if self.vacant_head()?.as_ref() != Some(vacant) {
                 return Err("Vacant checkout changed during fetch; refusing initialization".into());
             }
             self.status.checkout = Some(expected_checkout());
             self.stage("initialize checkout")?;
-            // Merging the identical tree into itself preserves a newly created
-            // index and refuses worktree collisions even after the final probe.
-            checkout_action(
-                &self.git,
-                partial,
-                &[
-                    "read-tree",
-                    "-m",
-                    "-u",
-                    "--no-recurse-submodules",
-                    head,
-                    head,
-                ],
-            )?;
+            if vacant.entries {
+                self.complete_checkout(head, partial)?;
+            } else {
+                // Merging the identical tree into itself preserves a newly created
+                // index and refuses worktree collisions even after the final probe.
+                checkout_action(
+                    &self.git,
+                    partial,
+                    &[
+                        "read-tree",
+                        "-m",
+                        "-u",
+                        "--no-recurse-submodules",
+                        head,
+                        head,
+                    ],
+                )?;
+            }
             if self.git.text(&["rev-parse", "--verify", "HEAD^{commit}"])? != head {
                 return Err("HEAD changed during checkout initialization; refusing reset".into());
             }
@@ -940,6 +1006,11 @@ fn matches(pattern: &str, value: &str) -> Option<String> {
         None if pattern == value => Some(String::new()),
         _ => None,
     }
+}
+#[derive(PartialEq)]
+struct Vacant {
+    head: String,
+    entries: bool,
 }
 fn fetch_destination(specs: &str, target: &str) -> Result<String, String> {
     let specs: Vec<_> = specs.lines().collect();

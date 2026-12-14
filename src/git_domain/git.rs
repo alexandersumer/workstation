@@ -216,10 +216,14 @@ impl Git {
             eprint!("{}", redact(OsString::from_vec(err.clone())));
         }
         if code != 0 {
+            let detail = redact(OsString::from_vec(err));
+            let detail = match detail.trim() {
+                "" => "no error output",
+                detail => detail,
+            };
             return Err(format!(
-                "git {} failed (exit {code}): {}",
+                "git {} failed (exit {code}): {detail}",
                 args.iter().map(diagnostic).collect::<Vec<_>>().join(" "),
-                redact(OsString::from_vec(err)).trim()
             ));
         }
         Ok(out)
