@@ -278,6 +278,7 @@ enum Lane {
     Robustness,
     Browser,
     Inbox,
+    Audit,
 }
 
 const MERGE_CADENCE: i64 = 600;
@@ -294,7 +295,7 @@ fn canonical_owner(owner: String) -> String {
         owner
     }
 }
-const LANES: [(Lane, i64); 10] = [
+const LANES: [(Lane, i64); 11] = [
     (Lane::Resume, 1800),
     (Lane::Review, 1800),
     (Lane::MergeBitbucket, MERGE_CADENCE),
@@ -305,6 +306,7 @@ const LANES: [(Lane, i64); 10] = [
     (Lane::Robustness, 900),
     (Lane::Browser, 1800),
     (Lane::Inbox, 1800),
+    (Lane::Audit, 3600),
 ];
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -1934,7 +1936,7 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
     for (lane, default_cadence) in LANES {
         let optional = matches!(
             lane,
-            Lane::Intake | Lane::Robustness | Lane::Browser | Lane::Inbox
+            Lane::Intake | Lane::Robustness | Lane::Browser | Lane::Inbox | Lane::Audit
         );
         // GitHub merges run only when a granted repository has a PR, so silence is not a miss.
         let on_demand = matches!(lane, Lane::MergeGithub);
