@@ -71,6 +71,14 @@ impl Section {
             Self::Tasks => "tasks",
         }
     }
+
+    /// Activity items embed whole comments, so 50 of them can pass the response size cap.
+    fn query(self) -> &'static str {
+        match self {
+            Self::Activity => "pagelen=20",
+            _ => "pagelen=50",
+        }
+    }
 }
 
 fn workspace(value: &str) -> Result<String, String> {
@@ -252,7 +260,7 @@ fn read(options: Options) -> Result<(Value, u8), String> {
                 collection(
                     &client,
                     &format!("{endpoint}/{}", section.path()),
-                    "pagelen=50",
+                    section.query(),
                     max_pages,
                     |_| Ok(true),
                 )
@@ -284,10 +292,21 @@ fn head_commit(client: &Client, repo: &str, id: u64, pr: &Value) -> Result<Strin
     let commits: Value = client.request(&format!(
         "{API}/repositories/{repo}/pullrequests/{id}/commits?pagelen=1&fields=values.hash"
     ))?;
-    Ok(commits
+    let full = |hash: &str| hash.len() == 40 && hash.starts_with(&head);
+    if let Some(hash) = commits
         .pointer("/values/0/hash")
         .and_then(Value::as_str)
-        .filter(|hash| hash.len() == 40 && hash.starts_with(&head))
+        .filter(|hash| full(hash))
+    {
+        return Ok(hash.to_ascii_lowercase());
+    }
+    // Merged PRs list their commits differently, so resolve the short hash directly.
+    let commit: Value = client.request(&format!(
+        "{API}/repositories/{repo}/commit/{head}?fields=hash"
+    ))?;
+    Ok(commit["hash"]
+        .as_str()
+        .filter(|hash| full(hash))
         .ok_or("Bitbucket did not return the head commit of the pull request")?
         .to_ascii_lowercase())
 }
