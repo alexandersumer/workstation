@@ -979,11 +979,6 @@ fn standalone_cli_resets_over_git_protocol_and_preserves_dirty_batch_member() {
         "dirty tracked files must not be overwritten"
     );
     assert_eq!(rt.git(&dirty, &["rev-parse", "HEAD"]), old);
-    assert_eq!(
-        rt.git(&dirty, &["rev-parse", "origin/trunk"]),
-        old,
-        "dirty refusal must precede network fetch"
-    );
     assert_eq!(fs::read(dirty.join(".git/config")).unwrap(), config);
     let batch_text = String::from_utf8_lossy(&batch.stderr);
     let run_id = batch_text

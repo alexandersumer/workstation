@@ -48,6 +48,19 @@ impl Operation {
         Ok(())
     }
     fn clean(&self) -> Result<(), String> {
+        if self.inspect()? {
+            return Err(self.tracked_changes());
+        }
+        Ok(())
+    }
+    fn tracked_changes(&self) -> String {
+        format!(
+            "Tracked changes or a dirty submodule: refusing reset; inspect with: git -C {} -c core.fsmonitor=false status --short --untracked-files=no",
+            crate::presentation::shell_arg(self.git.cwd.as_os_str())
+        )
+    }
+    /// Runs every preflight check except tracked changes, which it reports.
+    fn inspect(&self) -> Result<bool, String> {
         let mut sparse_paths = Vec::new();
         let masked = |path: &[u8]| {
             format!(
@@ -87,7 +100,7 @@ impl Operation {
                 return Err(masked(included.split(|b| *b == 0).next().unwrap()));
             }
         }
-        if !self
+        let dirty = !self
             .git
             .call(&[
                 "--no-optional-locks",
@@ -95,14 +108,64 @@ impl Operation {
                 "--porcelain=v1",
                 "--untracked-files=no",
             ])?
-            .is_empty()
-        {
-            return Err(format!(
-                "Tracked changes or a dirty submodule: refusing reset; inspect with: git -C {} -c core.fsmonitor=false status --short --untracked-files=no",
-                crate::presentation::shell_arg(self.git.cwd.as_os_str())
-            ));
+            .is_empty();
+        self.check_no_operation()?;
+        Ok(dirty)
+    }
+    /// Tracked changes whose content already equals the target hold no local
+    /// work: reset would write the same bytes. Return those paths to HEAD so
+    /// the normal reset can proceed; refuse if any change differs.
+    fn adopt_target_changes(&self, target: &str) -> Result<(), String> {
+        let listing = self.git.call(&["diff", "--name-only", "-z", "HEAD"])?;
+        let mut paths: Vec<&OsStr> = listing
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(OsStr::from_bytes)
+            .collect();
+        if paths.is_empty() {
+            return Err(self.tracked_changes());
         }
-        self.check_no_operation()
+        let same = |args: &[&str], paths: &[&OsStr]| -> Result<bool, String> {
+            let mut argv: Vec<&OsStr> = [
+                "--literal-pathspecs",
+                "diff",
+                "--quiet",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=none",
+            ]
+            .into_iter()
+            .chain(args.iter().copied())
+            .map(OsStr::new)
+            .collect();
+            argv.push(OsStr::new("--"));
+            argv.extend_from_slice(paths);
+            match self.git.call_os(&argv) {
+                Ok(_) => Ok(true),
+                Err(error) if error.contains("(exit 1)") => Ok(false),
+                Err(error) => Err(error),
+            }
+        };
+        let index_kept =
+            same(&["--cached", "HEAD"], &paths)? || same(&["--cached", target], &paths)?;
+        if !index_kept || !same(&[target], &paths)? {
+            return Err(self.tracked_changes());
+        }
+        let mut restore: Vec<&OsStr> = [
+            "--literal-pathspecs",
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+            "--",
+        ]
+        .into_iter()
+        .map(OsStr::new)
+        .collect();
+        restore.append(&mut paths);
+        self.git.call_os(&restore)?;
+        println!("Tracked changes already match the target; continuing");
+        Ok(())
     }
     fn check_no_operation(&self) -> Result<(), String> {
         for marker in [
@@ -631,9 +694,7 @@ impl Operation {
     ) -> Result<(), String> {
         self.stage("preflight")?;
         let vacant_head = self.vacant_head()?;
-        if vacant_head.is_none() {
-            self.clean()?;
-        }
+        let dirty = vacant_head.is_none() && self.inspect()?;
         if let Some(hint) = hint {
             super::object_id(hint)?;
             if !self.git.has_local_commit(hint) {
@@ -893,6 +954,9 @@ impl Operation {
                 return Err("HEAD changed during checkout initialization; refusing reset".into());
             }
             println!("Initialized vacant checkout at {head}");
+        }
+        if dirty {
+            self.adopt_target_changes(&oid)?;
         }
         self.stage("check trees and backup")?;
         self.tree(&oid)?;

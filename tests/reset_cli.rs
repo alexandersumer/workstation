@@ -257,7 +257,7 @@ fn direct_current_and_discovered_targets_share_backup_and_preservation() {
 }
 
 #[test]
-fn dirty_index_and_worktree_refuse_before_fetch_while_other_repos_finish() {
+fn dirty_index_and_worktree_refuse_without_changes_while_other_repos_finish() {
     for staged in [false, true] {
         let f = Fixture::new();
         let other = f.clone("other");
@@ -268,8 +268,9 @@ fn dirty_index_and_worktree_refuse_before_fetch_while_other_repos_finish() {
         let out = f.run(&f.workspace, &[]);
         failure(&out, "Tracked changes");
         assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.old);
-        assert_eq!(git(&f.repo, &["rev-parse", "origin/main"]), f.old);
         assert_eq!(git(&other, &["rev-parse", "HEAD"]), f.new);
+        let staged_state = if staged { "M  file" } else { "M file" };
+        assert_eq!(git(&f.repo, &["status", "--porcelain"]), staged_state);
         assert_eq!(fs::read_to_string(f.repo.join("file")).unwrap(), "precious");
     }
 }
@@ -322,7 +323,10 @@ fn vacant_clone_reset_refuses_operation_markers_index_locks_and_staged_deletions
         }
         failure(&f.run(&repo, &[]), expected);
         assert_eq!(git(&repo, &["rev-parse", "HEAD"]), f.old);
-        assert_eq!(git(&repo, &["rev-parse", "origin/main"]), f.old);
+        if state != "staged-deletion" {
+            // Staged changes are compared with the fetched target first.
+            assert_eq!(git(&repo, &["rev-parse", "origin/main"]), f.old);
+        }
         assert!(!repo.join("file").exists());
         match state {
             "index-lock" => assert_eq!(
@@ -1255,6 +1259,25 @@ fn reset_waits_for_another_operation_to_release_the_repository() {
 }
 
 #[test]
+fn tracked_changes_matching_the_target_reset_and_others_refuse() {
+    for (content, resets) in [("updated\n", true), ("precious\n", false)] {
+        let f = Fixture::new();
+        git(&f.repo, &["reset", "--hard", &f.old]);
+        fs::write(f.repo.join("file"), content).unwrap();
+        let out = f.run(&f.repo, &[]);
+        if resets {
+            success(&out);
+            assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.new);
+            assert_eq!(git(&f.repo, &["status", "--porcelain"]), "");
+        } else {
+            failure(&out, "Tracked changes");
+            assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.old);
+        }
+        assert_eq!(fs::read_to_string(f.repo.join("file")).unwrap(), content);
+    }
+}
+
+#[test]
 fn overlapping_invocations_refuse_busy_repository() {
     let f = Fixture::new();
     let marker = f.temp.path().join("started");
@@ -1634,7 +1657,7 @@ fn multiple_roots_use_bounded_parallel_workers_and_quiet_success_output() {
 fn failure_is_reported_before_a_slower_earlier_repository_finishes() {
     let f = Fixture::new();
     let dirty = f.clone("zz-dirty");
-    fs::write(dirty.join("file"), "precious").unwrap();
+    fs::write(dirty.join(".git/MERGE_HEAD"), &f.old).unwrap();
     let done = f.temp.path().join("done");
     let release = f.temp.path().join("fetch-release");
     let dir = f.shim(&format!(
