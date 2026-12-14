@@ -84,6 +84,9 @@ fetch before switching branches, setting the upstream, or writing recovery refs.
 It applies Git's sparse checkout rules and verifies the requested blobs locally
 before running checkout mutations with lazy fetching disabled. With multiple
 promisor remotes, the remote and local tips can use different object stores.
+A checkout that borrows objects through `objects/info/alternates` from a partial
+clone fetches missing checkout blobs into that repository through its promisor
+remote; if any are still missing, reset refuses before changing files.
 An explicit refusal for a requested object allows another configured promisor
 to supply it. Sharing a directory
 with untracked or ignored files is safe when the
@@ -105,7 +108,8 @@ available Git message with credentials redacted. Before switching the checkout,
 transient failures use bounded backoff. When Git reports an interrupted transfer,
 new attempts are capped at four concurrent repositories. A further disconnect
 under the reduced limit serializes new attempts. Already running attempts continue,
-and the lower limit lasts for the rest of that run. Authentication, locks, and
+and the lower limit lasts for the rest of that run. A checkout whose repository
+another workctl operation holds waits up to 10 minutes for it. Authentication and
 safety refusals are not retried. For a
 timeout during or just after the checkout reset, a separate 30-second read-only
 check can confirm the exact branch, commit, upstream, and clean checkout. If

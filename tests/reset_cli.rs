@@ -26,6 +26,7 @@ fn env(cmd: &mut Command) -> &mut Command {
     cmd.env("GIT_CONFIG_NOSYSTEM", "1")
         .env("WORKCTL_STATE_DIR", common::state_dir())
         .env(common::PACE, common::pace().to_string())
+        .env("WORKCTL_RESET_LOCK_WAIT_MS", "0")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_AUTHOR_NAME", "Test")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
@@ -388,6 +389,46 @@ fn remote_without_fetch_refspec_gains_the_target_mapping_and_resets() {
         "+refs/heads/main:refs/remotes/origin/main"
     );
     assert_eq!(git(&f.repo, &["rev-parse", "@{upstream}"]), f.new);
+}
+
+#[test]
+fn checkout_borrowing_from_a_partial_clone_fetches_missing_objects_there() {
+    let f = Fixture::new();
+    git(&f.repo, &["reset", "--hard", &f.old]);
+    git(&f.origin, &["config", "uploadpack.allowFilter", "true"]);
+    let borrowed = f.temp.path().join("borrowed.git");
+    let source = format!("file://{}", f.origin.display());
+    git(
+        f.temp.path(),
+        &[
+            "clone",
+            "--bare",
+            "--filter=blob:none",
+            &source,
+            origin_arg(&borrowed),
+        ],
+    );
+    let blob = git(&borrowed, &["rev-parse", "main:file"]);
+    let probe = |path: &Path| {
+        env(Command::new("git").current_dir(path))
+            .args(["--no-lazy-fetch", "cat-file", "-e", &blob])
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(!probe(&borrowed));
+    fs::write(
+        f.repo.join(".git/objects/info/alternates"),
+        format!("{}\n", borrowed.join("objects").display()),
+    )
+    .unwrap();
+    success(&f.run(&f.repo, &[]));
+    assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.new);
+    assert_eq!(
+        fs::read_to_string(f.repo.join("file")).unwrap(),
+        "updated\n"
+    );
+    assert!(probe(&borrowed));
 }
 
 #[test]
@@ -1183,6 +1224,34 @@ fn killed_supervisor_leaves_active_worker_holding_repository_lock() {
     drop(lock);
     assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.new);
     success(&f.run(&f.repo, &[]));
+}
+
+#[test]
+fn reset_waits_for_another_operation_to_release_the_repository() {
+    use std::os::fd::AsRawFd;
+    let f = Fixture::new();
+    git(&f.repo, &["reset", "--hard", &f.old]);
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(f.repo.join(".git/repo-batch.lock"))
+        .unwrap();
+    assert_eq!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let mut cmd = f.cli(&f.repo, &[]);
+    cmd.env("WORKCTL_RESET_LOCK_WAIT_MS", "60000");
+    let child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.old);
+    drop(lock);
+    success(&wait_child(child));
+    assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.new);
 }
 
 #[test]

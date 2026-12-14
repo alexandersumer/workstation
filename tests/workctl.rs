@@ -10,6 +10,7 @@ fn env(cmd: &mut Command) -> &mut Command {
     cmd.env("GIT_CONFIG_NOSYSTEM", "1")
         .env("WORKCTL_STATE_DIR", common::state_dir())
         .env(common::PACE, common::pace().to_string())
+        .env("WORKCTL_RESET_LOCK_WAIT_MS", "0")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_AUTHOR_NAME", "Test")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")

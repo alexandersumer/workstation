@@ -284,6 +284,15 @@ fn last_fetch_output(stderr: &fs::File) -> Option<String> {
         .map(super::git::diagnostic)
 }
 
+/// How long a checkout waits for another workctl operation on its repository
+/// (a concurrent cleanup, say) before reporting it busy.
+fn lock_wait() -> Duration {
+    std::env::var("WORKCTL_RESET_LOCK_WAIT_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or(Duration::from_secs(600), Duration::from_millis)
+}
+
 fn execute(
     options: &Options,
     repo: &Repo,
@@ -298,7 +307,7 @@ fn execute(
         .mode(0o600)
         .open(log)
         .map_err(|e| e.to_string())?;
-    let lock = super::lock::acquire(&repo.common)?;
+    let lock = super::lock::acquire_waiting(&repo.common, lock_wait())?;
     let identity = || {
         let checkout = fs::symlink_metadata(&repo.path)?;
         let common = fs::symlink_metadata(&repo.common)?;

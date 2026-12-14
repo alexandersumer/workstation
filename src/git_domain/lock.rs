@@ -4,6 +4,16 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 pub(super) fn acquire(common: &Path) -> Result<File, String> {
+    acquire_within(common, std::time::Duration::from_millis(100))
+}
+
+/// Waits for another workctl operation on the same repository (a concurrent
+/// cleanup, say) to finish instead of failing the checkout as busy.
+pub(super) fn acquire_waiting(common: &Path, wait: std::time::Duration) -> Result<File, String> {
+    acquire_within(common, wait.max(std::time::Duration::from_millis(100)))
+}
+
+fn acquire_within(common: &Path, wait: std::time::Duration) -> Result<File, String> {
     let file = OpenOptions::new()
         .create(true)
         .read(true)
@@ -24,8 +34,10 @@ pub(super) fn acquire(common: &Path) -> Result<File, String> {
         ));
     }
     // Killed descendants can briefly retain inherited file descriptions while
-    // the kernel finishes exit. Retry only nonblocking acquisition, briefly.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+    // the kernel finishes exit, and other operations hold the lock while they
+    // run. Retry nonblocking acquisition until the wait expires.
+    let deadline = std::time::Instant::now() + wait;
+    let mut pause = std::time::Duration::from_millis(2);
     loop {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             break;
@@ -41,7 +53,8 @@ pub(super) fn acquire(common: &Path) -> Result<File, String> {
         if crate::runtime::cancelled() {
             return Err("Interrupted while acquiring repository coordination lock".into());
         }
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(std::time::Duration::from_millis(250));
     }
 
     Ok(file)

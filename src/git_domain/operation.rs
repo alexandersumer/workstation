@@ -529,6 +529,99 @@ impl Operation {
         }
     }
 
+    /// A checkout that borrows objects from a partial clone cannot fetch
+    /// through it. Fetch the missing blobs into that repository through its
+    /// own promisor remote, as Git's lazy fetch there would. Returns what is
+    /// still missing.
+    fn hydrate_alternates(
+        &self,
+        mut missing: Vec<u8>,
+        fetch_stderr: &fs::File,
+    ) -> Result<Vec<u8>, String> {
+        let objects = self.git.metadata("objects");
+        let listing = fs::read(objects.join("info/alternates")).map_err(|e| e.to_string())?;
+        for line in listing.split(|b| *b == b'\n') {
+            let line = std::str::from_utf8(line).unwrap_or_default().trim();
+            if missing.is_empty() || line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some(repository) = objects.join(line).parent().map(PathBuf::from) else {
+                continue;
+            };
+            let git_dir = repository
+                .as_os_str()
+                .to_str()
+                .unwrap_or_default()
+                .to_owned();
+            if git_dir.is_empty() {
+                continue;
+            }
+            let flags = self
+                .git
+                .optional(&[
+                    "--git-dir",
+                    &git_dir,
+                    "config",
+                    "--type=bool",
+                    "--get-regexp",
+                    "^remote\\..*\\.promisor$",
+                ])?
+                .map(git::reference_text)
+                .transpose()?
+                .unwrap_or_default();
+            for name in flags.lines().filter_map(|line| {
+                line.strip_prefix("remote.")
+                    .and_then(|line| line.strip_suffix(".promisor true"))
+            }) {
+                if missing.is_empty() {
+                    break;
+                }
+                let url = self
+                    .git
+                    .text(&["--git-dir", &git_dir, "remote", "get-url", name])?;
+                let count = missing.iter().filter(|b| **b == b'\n').count();
+                println!(
+                    "Fetching {count} missing checkout object(s) into borrowed repository {}",
+                    super::display(&repository)
+                );
+                self.git.remote_call(
+                    name,
+                    &url,
+                    &mut None,
+                    &[
+                        "--git-dir",
+                        &git_dir,
+                        "-c",
+                        "maintenance.auto=false",
+                        "-c",
+                        "gc.auto=0",
+                        "-c",
+                        "fetch.negotiationAlgorithm=noop",
+                        "fetch",
+                        "--progress",
+                        "--no-write-fetch-head",
+                        "--no-tags",
+                        "--no-prune",
+                        "--no-prune-tags",
+                        "--no-recurse-submodules",
+                        "--refmap=",
+                        "--filter=blob:none",
+                        "--stdin",
+                        "--",
+                        name,
+                    ],
+                    Some(FetchIo {
+                        stderr: fetch_stderr,
+                        input: Some(&missing),
+                    }),
+                    || Ok(()),
+                )?;
+                missing = self.git.missing_blobs(&missing)?;
+            }
+        }
+        Ok(missing)
+    }
+
     fn reset(
         &mut self,
         remote: &str,
@@ -739,7 +832,11 @@ impl Operation {
         if !partial && git::exists(&self.git.metadata("objects/info/alternates"))? {
             // Borrowed objects may come from a partial clone that this
             // checkout cannot fetch through. Refuse before changing files.
-            let missing = self.git.missing_blobs(&self.checkout_blobs(&trees)?)?;
+            let mut missing = self.git.missing_blobs(&self.checkout_blobs(&trees)?)?;
+            if !missing.is_empty() {
+                self.stage("fetch checkout objects")?;
+                missing = self.hydrate_alternates(missing, fetch_stderr)?;
+            }
             let count = missing.iter().filter(|b| **b == b'\n').count();
             if count > 0 {
                 return Err(format!(
