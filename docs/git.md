@@ -63,14 +63,17 @@ A primary clone with a valid HEAD, no index, and no entries outside `.git`
 can finish its initial checkout as part of reset. After verifying the fetched
 target, workctl rechecks that the checkout is still vacant, then uses Git's
 non-overwriting tree merge to materialize the existing HEAD before continuing.
-A missing index with local files and a nonempty HEAD tree, staged deletions,
-Git operation markers, and index locks still cause refusal. If initialization
+A missing index with local files and a nonempty HEAD tree is an interrupted
+checkout: reset rebuilds the index from HEAD, refuses if any present tracked
+path differs from HEAD, writes only the missing tracked files, and continues.
+Staged deletions, Git operation markers, and index locks still cause refusal. If initialization
 starts and the outcome cannot be verified, reset reports that the checkout
 requires inspection before retry.
 
 The remote's advertised HEAD determines the default branch. Reset fetches only
 that branch into its configured tracking ref, without pruning or updating unrelated
-branches or tags. Fetch mappings must resolve it unambiguously and never replace
+branches or tags. A remote with no fetch refspec gains one for the target branch
+only (`+refs/heads/<branch>:refs/remotes/<remote>/<branch>`). Fetch mappings must resolve it unambiguously and never replace
 local branches. Symbolic target refs and case aliases of the selected refs on
 case-insensitive filesystems are refused before fetch; unrelated case-colliding
 refs remain untouched. The commit returned by this fetch is authoritative, even
