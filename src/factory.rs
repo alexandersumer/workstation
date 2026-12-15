@@ -1336,6 +1336,10 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
     if existing.is_none() && (work.key.len() > 200 || work.key.contains(char::is_whitespace)) {
         return Err("a new key must be at most 200 characters with no whitespace".into());
     }
+    // zsh expands `$pr:approval` with the `:a` path modifier, leaking the working directory into the key.
+    if existing.is_none() && (work.key.starts_with('/') || work.key.contains("/Users/")) {
+        return Err("a new key must not contain a local path; in zsh write ${var}:suffix".into());
+    }
     // One free-form ask per pull request: a new `ask:` key for a PR that already has one splits the user's queue.
     if existing.is_none()
         && work.key.starts_with("ask:")

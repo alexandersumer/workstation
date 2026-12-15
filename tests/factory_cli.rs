@@ -3486,6 +3486,13 @@ fn a_new_key_with_whitespace_or_excess_length_is_refused() {
         assert!(String::from_utf8_lossy(&output.stdout).contains(message));
     }
     assert!(put(&"k".repeat(200)).status.success());
+    for key in [
+        "pr:bitbucket/atlassian/alta//Users/asumer/atlassian/10042pproval:850ac7efb545",
+        "/Users/asumer/atlassian/pr:bitbucket/atlassian/alta/10099pproval:fa20d2b4cae0",
+    ] {
+        let output = put(key);
+        assert!(String::from_utf8_lossy(&output.stdout).contains("must not contain a local path"));
+    }
 
     // A malformed key already in the ledger can still be updated and closed.
     factory.db().execute(
