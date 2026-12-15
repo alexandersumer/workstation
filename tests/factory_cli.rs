@@ -3537,3 +3537,50 @@ fn open_list_ranks_runnable_work_before_waiting_and_blocked_work() {
     let first = factory.run(&["list", "--owner-prefix", "chat:", "--open", "--limit", "1"]);
     assert_eq!(first["items"][0]["key"], "c-ready");
 }
+
+#[test]
+fn an_audit_finding_keeps_its_original_admission_and_only_that() {
+    let factory = Factory::new();
+    let put = |key: &str, state: &str| {
+        vec![
+            "put".to_string(),
+            key.to_string(),
+            "--repo".into(),
+            "atlassian/alta".into(),
+            "--source".into(),
+            "ci".into(),
+            "--criterion".into(),
+            "CI passes on main".into(),
+            "--owner".into(),
+            "resume".into(),
+            "--next-action".into(),
+            "Fix the timeout".into(),
+            "--capability".into(),
+            "bitbucket".into(),
+            "--due".into(),
+            "0".into(),
+            "--state".into(),
+            state.to_string(),
+            "--evidence".into(),
+            "build 123".into(),
+        ]
+    };
+    factory.run(&strs(&put("ci:admitted", "candidate")));
+    factory.run(&strs(&put("ci:observed", "candidate")));
+    factory
+        .db()
+        .execute("UPDATE work SET admitted=1 WHERE key='ci:admitted'", [])
+        .unwrap();
+
+    let finding = factory.run(&strs(&put("audit:ci:admitted", "ready")));
+    assert_eq!(finding["state"], "ready");
+    assert_eq!(finding["admitted"], true);
+    factory.fail(
+        &strs(&put("audit:ci:observed", "ready")),
+        "must be admitted under policy",
+    );
+}
+
+fn strs(v: &[String]) -> Vec<&str> {
+    v.iter().map(String::as_str).collect()
+}

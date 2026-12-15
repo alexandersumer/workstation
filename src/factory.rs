@@ -1417,6 +1417,14 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
         }
     }
     let mut admitted = existing.as_ref().is_some_and(|row| row.3);
+    // An audit finding reopens completed work under a new key, so it carries that work's admission.
+    if let (None, Some(original)) = (&existing, work.key.strip_prefix("audit:")) {
+        admitted = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM work WHERE key=?1 AND repo=?2 AND source=?3 AND admitted=1)",
+            params![original, repo, source],
+            |r| r.get(0),
+        )?;
+    }
     let mut state = name(requested);
     let mut decision = "recorded";
     if admit {
