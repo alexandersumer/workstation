@@ -1,6 +1,6 @@
 # Claude
 
-Claude in Chrome is the only route to the signed-in Chrome Work profile. Organization policy decides per session whether it loads, and a blocked session cannot unblock itself.
+Claude in Chrome is the only route to the signed-in Chrome Work profile; signed-in work pages go through Rovo Mate's browser instead (below). Organization policy decides per session whether it loads, and a blocked session cannot unblock itself.
 
 ## Check once per session
 
@@ -11,20 +11,20 @@ This is an explicit org restriction, not ZDR: `compliance_taints` in the same fi
 ## Signed-in steps while blocked
 
 1. Get the data through an authenticated CLI or API first: `twg`, `bb`, `gh`, `workctl`, ops-sherpa for Splunk, or the service's own API.
-2. If only the browser can do it and it is one step, make one ask with the exact URL, the action, and what to paste back.
+2. If only the browser can do it, use Rovo Mate's browser (below). If that is unavailable and it is one step, make one ask with the exact URL, the action, and what to paste back.
 3. For several browser steps, write a self-contained handoff prompt for ChatGPT or Codex, whose browser extension reaches the Work profile. Include the goal, URLs, steps, what success looks like on the live page, and what to report back.
 
 Then continue independent work.
 
 Never substitute another route to Chrome. That rules out AppleScript, `osascript`, System Events, `open -a "Google Chrome"`, and the Chrome DevTools MCP, which launches a separate Chrome profile that isn't signed in. It also rules out attaching DevTools to the Work profile with `--autoConnect`, `--browser-url`, or remote debugging, which would bypass the policy. These take over the user's screen and still lack the Work session.
 
-## Rovo Mate's browser for Atlassian Cloud
+## Rovo Mate's browser for signed-in work pages
 
-For pages on `*.atlassian.net` (Jira, Confluence, Atlas), drive Rovo Mate's built-in browser, where the user is signed in. Follow the guide the app ships, `/Applications/Rovo.app/Contents/Resources/agent-browser/SKILL.md`: run its CLI with `node` and `--as Claude`, `open` a tab, and pass its `tabId` on every command. An older build without that folder runs it from a `rovo-chat-desktop` checkout instead (`.agents/skills/rovo-mate-browser-control/SKILL.md`). The route is opt-in (Settings > "Browser control for other agents"), loopback-only with a per-launch token, and acts only in the Topic on screen, so the user watches each step.
+For signed-in work pages (Jira, Confluence, Atlas, Bitbucket, Switcheroo, SignalFx, Splunk, Spinnaker), drive Rovo Mate's built-in browser, where the user is signed in. Follow the guide the app ships, `/Applications/Rovo.app/Contents/Resources/agent-browser/SKILL.md`: run its CLI `rovo-mate-browser.js` with `node` and `--as Claude`, `open` a tab, and pass its `tabId` on every command. When the installed app lacks that folder (before alpha 3.0.125), use the standalone copy at `~/.local/share/rovo-mate-browser/rovo-mate-browser.js`, served by the `yarn agent:app` test app in `/Users/asumer/atlassian/.worktrees/rovo-chat-desktop-browser-cli-run`. The route is opt-in (Settings > "Browser control for other agents"), loopback-only with a per-launch token, and acts only in the Topic on screen, so the user watches each step.
 
 - "No Rovo app is serving the browser API", `no_topic_showing` or `browser_use_off`: make it one ask (open Rovo Mate, turn the setting on, or show a Topic) and continue other work.
 - Read back the account on the page before acting, and ask before anything that submits, sends, or deletes.
-- Other sites, including Bitbucket and Spinnaker, are signed out there: use the steps above instead.
+- In the software factory, the Claude `factory-browser` scheduled task works the `browser` lane; other lanes file browser asks for it instead of driving pages themselves.
 
 ## The app's built-in browser
 
