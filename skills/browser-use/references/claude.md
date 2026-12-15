@@ -20,7 +20,7 @@ Never substitute another route to Chrome. That rules out AppleScript, `osascript
 
 ## Rovo Mate's browser for Atlassian Cloud
 
-For pages on `*.atlassian.net` (Jira, Confluence, Atlas), drive Rovo Mate's built-in browser, where the user is signed in. Follow `.agents/skills/rovo-mate-browser-control/SKILL.md` in `rovo-chat-desktop`: run the CLI from that checkout with `--as Claude`, `open` a tab, and pass its `tabId` on every command. The route is opt-in (Settings > "Browser control for other agents"), loopback-only with a per-launch token, and acts only in the Topic on screen, so the user watches each step.
+For pages on `*.atlassian.net` (Jira, Confluence, Atlas), drive Rovo Mate's built-in browser, where the user is signed in. Follow the guide the app ships, `/Applications/Rovo.app/Contents/Resources/agent-browser/SKILL.md`: run its CLI with `node` and `--as Claude`, `open` a tab, and pass its `tabId` on every command. An older build without that folder runs it from a `rovo-chat-desktop` checkout instead (`.agents/skills/rovo-mate-browser-control/SKILL.md`). The route is opt-in (Settings > "Browser control for other agents"), loopback-only with a per-launch token, and acts only in the Topic on screen, so the user watches each step.
 
 - "No Rovo app is serving the browser API", `no_topic_showing` or `browser_use_off`: make it one ask (open Rovo Mate, turn the setting on, or show a Topic) and continue other work.
 - Read back the account on the page before acting, and ask before anything that submits, sends, or deletes.
