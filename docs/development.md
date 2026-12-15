@@ -31,9 +31,10 @@ The tracked hooks run in every linked worktree:
 
 Run `./task start PATH` to fetch main and create a detached worktree. In that checkout,
 stage the task files and run `./task finish -m 'subject'`. Omit `-m` to publish existing
-commits or resume verification. Finish merges concurrent work with hooks enabled,
+commits or resume verification. Finish uses `publish --integrate` to merge concurrent work with hooks enabled,
 retries up to twice if main moves, and leaves conflicts for resolution in the task
-checkout. It watches the push workflow for the published SHA for up to 20 minutes,
+checkout. If main advances again after the push, sync follows the newer tip. Finish watches
+the main push workflow for the task SHA for up to 20 minutes,
 even when primary sync is blocked. A CI failure leaves the published commit in place.
 
 The underlying fast-forward publisher remains available separately:

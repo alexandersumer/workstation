@@ -13,15 +13,11 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
-def fetch():
+def start(path):
     subprocess.run(
         ["git", "fetch", "origin", "refs/heads/main:refs/remotes/origin/main"],
         check=True,
     )
-
-
-def start(path):
-    fetch()
     subprocess.run(
         ["git", "worktree", "add", "--detach", path, "origin/main"], check=True
     )
@@ -41,6 +37,8 @@ def verify(sha):
                 "list",
                 "--commit",
                 sha,
+                "--branch",
+                "main",
                 "--event",
                 "push",
                 "--workflow",
@@ -88,27 +86,10 @@ def finish(message):
                 "Unstaged tracked changes. Stage only task files and review the rest."
             )
         subprocess.run(["git", "commit", "-m", message], check=True)
-    if git("status", "--porcelain", "--untracked-files=no"):
-        sys.exit("Commit tracked changes first or use ./task finish -m 'subject'.")
-    sha = git("rev-parse", "HEAD")
-    for attempt in range(3):
-        fetch()
-        tip = git("rev-parse", "origin/main")
-        base = git("merge-base", sha, tip)
-        if base not in (sha, tip):
-            # Keep the real merge hook and leave any conflicts in the task checkout.
-            subprocess.run(
-                ["git", "merge", "--no-edit", "--no-overwrite-ignore", tip], check=True
-            )
-            sha = git("rev-parse", "HEAD")
-        status = subprocess.run(["cargo", "run", "--", "publish"]).returncode
-        if status in (0, 3):
-            verify(sha)
-            return status
-        # Retry only when another publisher advanced main during this attempt.
-        remote = git("ls-remote", "--exit-code", "origin", "refs/heads/main").split()[0]
-        if remote == tip or attempt == 2:
-            return status
+    status = subprocess.run(["cargo", "run", "--", "publish", "--integrate"]).returncode
+    if status in (0, 3):
+        verify(git("rev-parse", "HEAD"))
+    return status
 
 
 def main():

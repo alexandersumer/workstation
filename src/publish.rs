@@ -1,10 +1,7 @@
 //! Direct-to-main publishing for this repository.
 //!
-//! `publish` is the only supported way to update `origin/main`: one fast-forward
-//! push, verified on the remote, then the canonical checkout fast-forwarded to
-//! match. The pre-push hook rejects every other push to `origin`, so branches,
-//! pull requests, force-pushes, and unsynchronized checkouts cannot happen by
-//! omission.
+//! Only the publisher can push to main. Task worktrees can integrate concurrent
+//! commits before pushing. The primary checkout only ever fast-forwards.
 use crate::error::Result;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -70,83 +67,140 @@ fn tracked_changes(dir: &Path) -> Result<bool> {
     git(dir, &["status", "--porcelain", "--untracked-files=no"]).map(|status| !status.is_empty())
 }
 
-pub(crate) fn publish_command(args: &[String]) -> Result<ExitCode> {
-    if let Some(unknown) = args.first() {
-        return Err(format!(
-            "unknown option: {unknown}\n\nUsage: workstation-tools publish\n\nPushes HEAD to {REMOTE}/main as a fast-forward, verifies the remote tip, and fast-forwards the canonical checkout."
-        ));
-    }
-    let worktree = current_worktree()?;
-    if let Some(operation) = operation_in_progress(&worktree)? {
+fn check_ready(worktree: &Path) -> Result<()> {
+    if let Some(operation) = operation_in_progress(worktree)? {
         return Err(format!(
             "a {operation} is in progress here; finish or abort it before publishing"
         ));
     }
-    if tracked_changes(&worktree)? {
+    if tracked_changes(worktree)? {
         return Err(
             "this checkout has uncommitted tracked changes; commit or discard them before publishing"
                 .into(),
         );
     }
 
+    Ok(())
+}
+
+fn fetch_main(worktree: &Path) -> Result<String> {
     git(
-        &worktree,
+        worktree,
         &[
             "fetch",
             "--quiet",
+            "--no-write-fetch-head",
             REMOTE,
-            &format!("+{REMOTE_REF}:{TRACKING_REF}"),
+            &format!("{REMOTE_REF}:{TRACKING_REF}"),
         ],
     )
     .map_err(|reason| format!("cannot fetch {REMOTE}/main: {reason}"))?;
-    let head = git(&worktree, &["rev-parse", "--verify", "HEAD"])?;
-    let mut tip = git(&worktree, &["rev-parse", "--verify", TRACKING_REF])?;
+    git(worktree, &["rev-parse", "--verify", TRACKING_REF])
+}
 
-    if is_ancestor(&worktree, &head, &tip) {
+fn integrate_main(worktree: &Path, tip: &str) -> Result<()> {
+    // Stream validation output. Leave conflicts in the task checkout.
+    let status = Command::new("git")
+        .args([
+            "merge",
+            "--no-ff",
+            "--no-edit",
+            "--no-overwrite-ignore",
+            tip,
+        ])
+        .current_dir(worktree)
+        .status()
+        .map_err(|err| format!("cannot merge {REMOTE}/main: {err}"))?;
+    if !status.success() {
+        return Err("Integration stopped. Check git status and the merge output before resuming ./task finish.".into());
+    }
+    check_ready(worktree)
+}
+
+fn publish(worktree: &Path, integrate: bool) -> Result<String> {
+    check_ready(worktree)?;
+    let mut head = git(worktree, &["rev-parse", "--verify", "HEAD"])?;
+    let mut tip = fetch_main(worktree)?;
+    if is_ancestor(worktree, &head, &tip) {
         println!(
             "Nothing to publish: {} is already in {REMOTE}/main.",
             short(&head)
         );
-    } else if !is_ancestor(&worktree, &tip, &head) {
-        return Err(format!(
-            "{REMOTE}/main advanced to {} and is not in this checkout. Integrate it here (`git merge {REMOTE}/main`), rerun the affected checks, then publish again.",
-            short(&tip)
-        ));
-    } else {
+        return Ok(tip);
+    }
+    let mut retries = if integrate { 2 } else { 0 };
+    loop {
+        if !is_ancestor(worktree, &tip, &head) {
+            if !integrate {
+                return Err(format!(
+                    "{REMOTE}/main advanced to {} and is not in this checkout. Integrate it here (`git merge {REMOTE}/main`), rerun the affected checks, then publish again.",
+                    short(&tip)
+                ));
+            }
+            integrate_main(worktree, &tip)?;
+            head = git(worktree, &["rev-parse", "--verify", "HEAD"])?;
+        }
         let push = Command::new("git")
             .args(["push", REMOTE, &format!("{head}:{REMOTE_REF}")])
-            .current_dir(&worktree)
+            .current_dir(worktree)
             .env(PUBLISH_MARKER, "1")
             .output()
             .map_err(|err| format!("cannot run git push: {err}"))?;
-        if !push.status.success() {
+
+        // A lost push response or a second publisher can obscure a successful
+        // push. Verify inclusion without writing an old SHA over a newer tip.
+        let latest = fetch_main(worktree)?;
+        if is_ancestor(worktree, &head, &latest) {
+            println!(
+                "Published {} to {REMOTE}/main (remote tip verified).",
+                short(&head)
+            );
+            return Ok(latest);
+        }
+        if push.status.success() || !is_ancestor(worktree, &tip, &latest) {
+            return Err(format!("{REMOTE}/main does not contain {} after the push. Inspect the remote before retrying.", short(&head)));
+        }
+        if latest == tip || retries == 0 {
             return Err(format!(
-                "{REMOTE} rejected the push. If a concurrent push won, fetch, integrate, revalidate, and publish again.\n{}",
+                "{REMOTE} rejected the push. Inspect the error before retrying.\n{}",
                 String::from_utf8_lossy(&push.stderr).trim()
             ));
         }
-        let remote = git(&worktree, &["ls-remote", REMOTE, REMOTE_REF])?;
-        if remote.split_whitespace().next() != Some(head.as_str()) {
-            return Err(format!(
-                "{REMOTE}/main does not point at {} after the push; inspect the remote before retrying",
-                short(&head)
-            ));
-        }
-        git(&worktree, &["update-ref", TRACKING_REF, &head])?;
-        tip = head;
-        println!(
-            "Published {} to {REMOTE}/main (remote tip verified).",
-            short(&tip)
+        retries -= 1;
+        tip = latest;
+    }
+}
+
+pub(crate) fn publish_command(args: &[String]) -> Result<ExitCode> {
+    let integrate = match args {
+        [] => false,
+        [flag] if flag == "--integrate" => true,
+        _ => return Err("Usage: workstation-tools publish [--integrate]".into()),
+    };
+    let worktree = current_worktree()?;
+    if integrate
+        && (!worktree.join(".git").is_file()
+            || git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"])? != "HEAD"
+            || git(&worktree, &["config", "--get", "core.hooksPath"])? != ".githooks")
+    {
+        return Err(
+            "Automatic integration requires a detached task worktree with tracked hooks.".into(),
         );
     }
-
+    if git(&worktree, &["remote", "get-url", "--push", "--all", REMOTE])?
+        != git(&worktree, &["remote", "get-url", REMOTE])?
+    {
+        return Err("Expected one matching fetch and push URL for origin.".into());
+    }
+    let tip = publish(&worktree, integrate)?;
     match synchronize_canonical(&worktree, &tip) {
         Ok(outcome) => {
             println!("{outcome}");
-            println!(
-                "Verify hosted checks for {} before reporting the work as done.",
-                short(&tip)
-            );
+            if !integrate {
+                println!(
+                    "Verify hosted checks for the task commit before reporting the work as done."
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
         Err(reason) => {

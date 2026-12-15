@@ -436,13 +436,13 @@ impl Fixture {
         git(&self.canonical, &["config", "core.hooksPath", ".githooks"]);
         executable(
             self.temp.path().join("cargo"),
-            &format!("#!/bin/sh\nexec '{BIN}' publish\n"),
+            &format!("#!/bin/sh\nshift 2\nexec '{BIN}' \"$@\"\n"),
         );
         executable(
             self.temp.path().join("gh"),
             r#"#!/bin/sh
 case "$*" in
-    "run list --commit $(git rev-parse HEAD) "*) echo 123 ;;
+    "run list --commit $(git rev-parse HEAD) --branch main --event push "*) echo 123 ;;
     "run watch 123 --exit-status"*) touch .watched; test ! -f .fail ;;
     *) exit 1 ;;
 esac
@@ -512,6 +512,79 @@ fn task_leaves_conflicts_for_resolution_without_pushing() {
     let output = f.run_task(&dir, &["finish", "-m", "mine"]);
     assert!(!output.status.success(), "{}", text(&output));
     assert_eq!(git(&dir, &["rev-parse", "MERGE_HEAD"]), theirs);
+    assert_eq!(f.origin_tip(), theirs);
+    assert!(!dir.join(".watched").exists());
+}
+
+#[test]
+fn task_retries_a_racing_push_and_validates_the_merge() {
+    let f = Fixture::new();
+    let dir = f.setup_task();
+    let other = f.temp.path().join("other");
+    git(
+        f.temp.path(),
+        &["clone", f.origin.to_str().unwrap(), "other"],
+    );
+    let theirs = f.commit(&other, "theirs");
+    // Trigger the competing push after Git has advertised the old remote tip.
+    executable(
+        dir.join(".githooks/pre-push"),
+        &format!(
+            r#"#!/bin/sh
+set -e
+if ! test -e .raced; then
+    touch .raced
+    (unset $(git rev-parse --local-env-vars); git -C ../other push origin main) </dev/null
+fi
+exec '{BIN}' pre-push "$@"
+"#
+        ),
+    );
+    git(&dir, &["add", ".githooks/pre-push"]);
+    git(&dir, &["config", "merge.ff", "only"]);
+    let output = f.run_task(&dir, &["finish", "-m", "mine"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(git(&dir, &["rev-parse", "HEAD^2"]), theirs);
+    assert_eq!(f.origin_tip(), f.canonical_head());
+    assert_eq!(
+        fs::read_to_string(dir.join(".checks")).unwrap(),
+        "checked\nchecked\n"
+    );
+}
+
+#[test]
+fn task_syncs_a_successor_but_watches_its_own_push() {
+    let f = Fixture::new();
+    let dir = f.setup_task();
+    executable(
+        f.origin.join("hooks/post-receive"),
+        r#"#!/bin/sh
+set -eu
+next=$(git commit-tree main^{tree} -p main -m successor)
+git update-ref refs/heads/main "$next"
+"#,
+    );
+    let mine = f.commit(&dir, "mine");
+    let output = f.run_task(&dir, &["finish"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(git(&f.origin, &["rev-parse", "main^"]), mine);
+    assert_eq!(git(&dir, &["rev-parse", "origin/main"]), f.origin_tip());
+    assert_eq!(f.canonical_head(), f.origin_tip());
+    assert!(dir.join(".watched").exists());
+}
+
+#[test]
+fn task_stops_when_merge_validation_fails() {
+    let f = Fixture::new();
+    let dir = f.setup_task();
+    let theirs = f.concurrent_push("theirs");
+    executable(
+        dir.join(".githooks/pre-merge-commit"),
+        "#!/bin/sh\nexit 1\n",
+    );
+    git(&dir, &["add", ".githooks/pre-merge-commit"]);
+    let output = f.run_task(&dir, &["finish", "-m", "mine"]);
+    assert!(!output.status.success(), "{}", text(&output));
     assert_eq!(f.origin_tip(), theirs);
     assert!(!dir.join(".watched").exists());
 }
