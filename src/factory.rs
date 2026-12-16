@@ -278,7 +278,6 @@ enum Lane {
     Robustness,
     Browser,
     Inbox,
-    Audit,
 }
 
 const MERGE_CADENCE: i64 = 600;
@@ -295,7 +294,7 @@ fn canonical_owner(owner: String) -> String {
         owner
     }
 }
-const LANES: [(Lane, i64); 11] = [
+const LANES: [(Lane, i64); 10] = [
     (Lane::Resume, 1800),
     (Lane::Review, 1800),
     (Lane::MergeBitbucket, MERGE_CADENCE),
@@ -306,7 +305,6 @@ const LANES: [(Lane, i64); 11] = [
     (Lane::Robustness, 900),
     (Lane::Browser, 1800),
     (Lane::Inbox, 1800),
-    (Lane::Audit, 3600),
 ];
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -1417,14 +1415,6 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
         }
     }
     let mut admitted = existing.as_ref().is_some_and(|row| row.3);
-    // An audit finding reopens completed work under a new key, so it carries that work's admission.
-    if let (None, Some(original)) = (&existing, work.key.strip_prefix("audit:")) {
-        admitted = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM work WHERE key=?1 AND repo=?2 AND source=?3 AND admitted=1)",
-            params![original, repo, source],
-            |r| r.get(0),
-        )?;
-    }
     let mut state = name(requested);
     let mut decision = "recorded";
     if admit {
@@ -1948,7 +1938,7 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
     for (lane, default_cadence) in LANES {
         let optional = matches!(
             lane,
-            Lane::Intake | Lane::Robustness | Lane::Browser | Lane::Inbox | Lane::Audit
+            Lane::Intake | Lane::Robustness | Lane::Browser | Lane::Inbox
         );
         // GitHub merges run only when a granted repository has a PR, so silence is not a miss.
         let on_demand = matches!(lane, Lane::MergeGithub);
