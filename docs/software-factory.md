@@ -210,5 +210,4 @@ Worktrees
 Other files and sessions
 
 - Delete no other files: no generated-file directory is approved. Docker images have their own hourly budget job.
-- Keep `/Users/asumer/atlassian/.worktrees/rovo-chat-desktop-browser-cli-run`: its `yarn agent:app` test app serves the browser lane until the installed Rovo reaches alpha 3.0.125. It is locked, so `retire-candidates` skips it; unlock it only after that upgrade and once its `test-results/agent-session/session.json` `hostPid` is gone.
 - Leave Claude sessions alone: deletion needs the user, who runs the `clean-sessions` skill.
