@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Drive Rovo Mate's browser through its CLI, with the fixes every caller needs.
+
+Usage: rb <command> [args...]   (same commands as rovo-mate-browser.js)
+
+- While the Rovo window is off screen, the active tab answers `not_loaded`, but
+  background tabs work. After `open`, rb selects a parking tab so the new tab runs
+  in the background, and it re-parks and retries when a tab command still meets
+  `not_loaded`.
+- A brief "No Rovo app is serving" is retried for commands that change nothing.
+  Commands that act on a page (click, type, press, drag, scroll, action) are never
+  retried: a failed reply can still have landed, so read the page back first.
+- The pointer name comes from RB_AS (default "Claude").
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+CLI_PATHS = [
+    "/Applications/Rovo.app/Contents/Resources/agent-browser/rovo-mate-browser.js",
+    os.path.expanduser("~/.local/share/rovo-mate-browser/rovo-mate-browser.js"),
+]
+PARK_URL = "https://hello.atlassian.net/wiki/home?rb=park"
+TAB_COMMANDS = {"read", "screenshot", "click", "move", "drag", "type", "press", "scroll", "action"}
+SAFE_TO_RETRY = {"tabs", "read", "screenshot", "select", "move"}
+NOT_SERVING = "No Rovo app is serving"
+LOAD_WAIT_SECONDS = 20
+
+
+def cli_path():
+    for path in CLI_PATHS:
+        if os.path.exists(path):
+            return path
+    sys.exit("rb: rovo-mate-browser.js not found; install Rovo alpha 3.0.125+ (see the browser-use skill).")
+
+
+def run(args):
+    proc = subprocess.run(
+        ["node", cli_path(), *args, "--as", os.environ.get("RB_AS", "Claude")],
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def parse(stdout):
+    try:
+        return json.loads(stdout)
+    except ValueError:
+        return None
+
+
+def is_not_loaded(stdout):
+    data = parse(stdout)
+    return isinstance(data, dict) and data.get("code") == "not_loaded"
+
+
+def not_serving(stdout, stderr):
+    return NOT_SERVING in stdout or NOT_SERVING in stderr
+
+
+def tab_arg(args):
+    for arg in args:
+        if arg.startswith("tabId="):
+            return arg.split("=", 1)[1]
+    return None
+
+
+def with_tab(args, tab_id):
+    return [a for a in args if not a.startswith("tabId=")] + [f"tabId={tab_id}"]
+
+
+def call(args):
+    attempts = 3 if args and args[0] in SAFE_TO_RETRY else 1
+    for attempt in range(attempts):
+        code, out, err = run(args)
+        if not not_serving(out, err) or attempt == attempts - 1:
+            return code, out, err
+        time.sleep(2)
+    return code, out, err
+
+
+def tabs():
+    _, out, _ = call(["tabs"])
+    data = parse(out)
+    return data.get("tabs", []) if isinstance(data, dict) else []
+
+
+def pick_park(all_tabs, avoid):
+    for tab in all_tabs:
+        if tab.get("url") == PARK_URL and tab.get("tabId") != avoid:
+            return tab["tabId"]
+    return None
+
+
+def park(avoid):
+    """Make a tab other than `avoid` active, so `avoid` runs in the background."""
+    park_id = pick_park(tabs(), avoid)
+    if park_id is None:
+        _, out, _ = call(["open", PARK_URL])
+        data = parse(out) or {}
+        park_id = data.get("tabId")
+    if park_id and park_id != avoid:
+        call(["select", park_id])
+
+
+def active_tab():
+    for tab in tabs():
+        if tab.get("active"):
+            return tab.get("tabId")
+    return None
+
+
+def wait_for_content(tab_id):
+    """Return once the new tab has rendered page text, or after LOAD_WAIT_SECONDS."""
+    deadline = time.time() + LOAD_WAIT_SECONDS
+    while time.time() < deadline:
+        _, out, _ = call(["read", f"tabId={tab_id}"])
+        data = parse(out)
+        if isinstance(data, dict) and len(data.get("text", "")) > 500:
+            return
+        time.sleep(2)
+
+
+def main(argv):
+    if not argv:
+        print(__doc__.strip())
+        return 2
+    command = argv[0]
+
+    if command == "open":
+        code, out, err = call(argv)
+        data = parse(out) or {}
+        if code == 0 and data.get("tabId"):
+            park(data["tabId"])
+            wait_for_content(data["tabId"])
+        sys.stdout.write(out)
+        sys.stderr.write(err)
+        return code
+
+    if command in TAB_COMMANDS:
+        target = tab_arg(argv) or active_tab()
+        args = with_tab(argv, target) if target else argv
+        code, out, err = call(args)
+        # not_loaded means nothing ran, so a retry is safe for every command.
+        if is_not_loaded(out) and target and active_tab() == target:
+            park(target)
+            code, out, err = call(args)
+        deadline = time.time() + LOAD_WAIT_SECONDS
+        while is_not_loaded(out) and time.time() < deadline:
+            time.sleep(2)
+            code, out, err = call(args)
+        sys.stdout.write(out)
+        sys.stderr.write(err)
+        return code
+
+    code, out, err = call(argv)
+    sys.stdout.write(out)
+    sys.stderr.write(err)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
