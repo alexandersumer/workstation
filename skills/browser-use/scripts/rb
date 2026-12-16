@@ -18,10 +18,7 @@ import subprocess
 import sys
 import time
 
-CLI_PATHS = [
-    "/Applications/Rovo.app/Contents/Resources/agent-browser/rovo-mate-browser.js",
-    os.path.expanduser("~/.local/share/rovo-mate-browser/rovo-mate-browser.js"),
-]
+CLI = "/Applications/Rovo.app/Contents/Resources/agent-browser/rovo-mate-browser.js"
 PARK_URL = "https://hello.atlassian.net/wiki/home?rb=park"
 TAB_COMMANDS = {"read", "screenshot", "click", "move", "drag", "type", "press", "scroll", "action"}
 SAFE_TO_RETRY = {"tabs", "read", "screenshot", "select", "move"}
@@ -29,16 +26,9 @@ NOT_SERVING = "No Rovo app is serving"
 LOAD_WAIT_SECONDS = 20
 
 
-def cli_path():
-    for path in CLI_PATHS:
-        if os.path.exists(path):
-            return path
-    sys.exit("rb: rovo-mate-browser.js not found; install Rovo alpha 3.0.125+ (see the browser-use skill).")
-
-
 def run(args):
     proc = subprocess.run(
-        ["node", cli_path(), *args, "--as", os.environ.get("RB_AS", "Claude")],
+        ["node", CLI, *args, "--as", os.environ.get("RB_AS", "Claude")],
         capture_output=True,
         text=True,
     )
@@ -125,6 +115,8 @@ def wait_for_content(tab_id):
 
 
 def main(argv):
+    if not os.path.exists(CLI):
+        sys.exit("rb: Rovo Mate's browser CLI is missing; install Rovo alpha 3.0.125+ (see the browser-use skill).")
     if not argv:
         print(__doc__.strip())
         return 2

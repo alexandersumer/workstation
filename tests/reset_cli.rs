@@ -196,8 +196,9 @@ fn logs(out: &Output) -> PathBuf {
             .unwrap(),
     )
 }
+// Failure-only ceilings: generous so a slow shared runner cannot fail a passing run.
 fn wait_marker(path: &Path) {
-    let until = Instant::now() + common::time(10);
+    let until = Instant::now() + common::time(30);
     while !path.exists() {
         assert!(
             Instant::now() < until,
@@ -208,7 +209,7 @@ fn wait_marker(path: &Path) {
     }
 }
 fn wait_child(mut child: Child) -> Output {
-    let until = Instant::now() + common::time(15);
+    let until = Instant::now() + common::time(60);
     loop {
         if child.try_wait().unwrap().is_some() {
             return child.wait_with_output().unwrap();
