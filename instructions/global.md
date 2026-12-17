@@ -5,12 +5,10 @@ These rules apply in every repository and to every agent. Repository instruction
 ## Environment
 
 - Never send terminal-response escape sequences to a PTY. If detection hangs, restart without a TTY using `TERM=dumb NO_COLOR=1`.
-- Never send or schedule a Slack DM to anyone, even with my yes: draft it in chat and I send it myself.
-- Read Slack as needed and keep drafts in chat. Slack writes are limited to messages and thread replies I explicitly authorize, with a clear destination and message. For scheduled sends, I must authorize the destination, purpose, and when to send. Standing exception: any agent may post in my private channel `#alexander-agent-inbox` (C0CSF34EGFJ) without asking, to reply in the thread of a message I posted there or to tell me about work I own, such as an ask, a blocker or a result. Keep each post short and use only that channel.
+- Read Slack as needed and keep drafts in chat. Slack writes are limited to channel messages and thread replies I explicitly authorize, with a clear destination and message. Never DM anyone; draft it in chat for me to send. For scheduled sends, I must authorize the destination, purpose, and when to send. Standing exception: any agent may post in my private channel `#alexander-agent-inbox` (C0CSF34EGFJ) without asking, to reply in the thread of a message I posted there or to tell me about work I own, such as an ask, a blocker or a result. Keep each post short and use only that channel.
 - For signed-in browser tasks, use only my Chrome Work profile through the host's browser extension (the ChatGPT extension in ChatGPT and Codex; Claude in Chrome in Claude, which my organization has disabled). The one other route: Claude sessions use Rovo Mate's built-in browser through its `rovo-mate-browser` CLI for signed-in work pages (Atlassian Cloud, Bitbucket, Switcheroo, SignalFx, Splunk, Spinnaker). Never fall back to any other browser, profile, or automation route such as AppleScript or Chrome DevTools; turn the step into one ask instead.
 - Use a named task tab when the host supports it. Start or resume from live browser state. Ask me to take over only when the current step requires manual action, and keep the request specific to that tab and step.
 - Open PRs ready for review, never as drafts: drafts skip automated review.
-- Choose a model by role. Only drivers, sessions whose title ends in `driver`, run on Opus. Every other session, worker and subagent runs on Sonnet. Name the model on every session start and subagent (`claude-sonnet-5-5`, `sonnet`) instead of inheriting yours. A worker that needs deeper reasoning hands that decision to its driver.
 
 ## Worktrees and evidence
 
