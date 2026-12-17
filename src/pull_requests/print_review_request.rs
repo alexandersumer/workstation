@@ -13,8 +13,15 @@ pub(crate) struct Options {
     /// Bitbucket pull request URLs or WORKSPACE/REPOSITORY#ID references (default: all open PRs you authored, except drafts and queued merges)
     #[arg(value_name = "PULL_REQUEST", value_parser = pull_request)]
     pull_requests: Vec<Reference>,
-    /// Only include your open PRs in these repositories, as REPOSITORY or WORKSPACE/REPOSITORY
-    #[arg(long = "repository", value_name = "REPOSITORY", num_args = 1.., value_parser = repository_filter, conflicts_with = "pull_requests")]
+    /// Limit discovery to these repositories, as REPOSITORY (any workspace), WORKSPACE/REPOSITORY or https://bitbucket.org/WORKSPACE/REPOSITORY
+    #[arg(
+        long = "repository",
+        value_name = "REPOSITORY",
+        num_args = 1..,
+        action = clap::ArgAction::Append,
+        value_parser = repository_filter,
+        conflicts_with = "pull_requests"
+    )]
     repositories: Vec<String>,
     /// Allow silent OAuth refresh without browser login
     #[arg(long)]

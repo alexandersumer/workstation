@@ -10,7 +10,7 @@ use std::io::Write;
     about = "Work credentials, Git and Docker maintenance, and Bitbucket Cloud pull requests",
     propagate_version = true,
     args_override_self = true,
-    after_help = "Examples:\n  workctl git reset /path/to/work /path/to/oss\n  workctl git worktree clean /path/to/work\n  workctl docker image clean --max-used-space 80GB\n  workctl auth preflight\n  workctl pull-request approve --author-team TEAM_ID --dry-run workspace/repository\n  workctl doctor\n  workctl completions zsh\n\nExit codes: 0 success, 1 failed or blocked, 2 invalid usage, 130 interrupted."
+    after_help = "Examples:\n  workctl git reset /path/to/work /path/to/oss\n  workctl git worktree clean /path/to/work\n  workctl docker image clean --max-used-space 80GB\n  workctl auth preflight\n  workctl pull-request approve --author-team TEAM_ID --dry-run workspace/repository\n  workctl pull-request print-review-request --repository workspace/repository other-repository\n  workctl doctor\n  workctl completions zsh\n\nExit codes: 0 success, 1 failed or blocked, 2 invalid usage, 130 interrupted."
 )]
 struct Cli {
     /// Emit a single schema-versioned JSON result on stdout
@@ -114,7 +114,7 @@ enum PullRequest {
     Read(crate::pull_requests::read::Options),
     /// Approve open pull requests assigned to you in the supplied repositories
     Approve(crate::pull_requests::Options),
-    /// Print a review request for all your open Bitbucket PRs or the specific PRs you supply
+    /// Print a review request for your open Bitbucket PRs, optionally limited to repositories, or for the PRs you supply
     PrintReviewRequest(crate::pull_requests::print_review_request::Options),
 }
 #[derive(Subcommand, Debug)]

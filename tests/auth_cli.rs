@@ -2716,31 +2716,43 @@ fn print_review_request_e2e_discovers_authored_open_prs_across_all_pages_and_wor
 
 #[test]
 fn print_review_request_e2e_filters_discovered_prs_by_repository() {
-    let api = PullRequestApi::new("discover_review_requests");
+    let expected = concat!(
+        "Could someone please review these?\n",
+        "Checks the other workspace https://bitbucket.org/other-team/three/pull-requests/8\n",
+        "Preserves the second repository [low-risk] https://bitbucket.org/team/two/pull-requests/8\n",
+    );
+    for filters in [
+        &["--repository", "two", "Other-Team/three"][..],
+        &[
+            "--repository",
+            "two",
+            "--repository",
+            "https://bitbucket.org/other-team/three",
+        ],
+    ] {
+        let api = PullRequestApi::new("discover_review_requests");
+        let fixture = Fixture::new(json!({"bb_valid":true}));
+        let args = [&["pull-request", "print-review-request"][..], filters].concat();
+        let out = api.invocation(&fixture, &args, &[]).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            expected,
+            "{filters:?}"
+        );
+    }
+
     let fixture = Fixture::new(json!({"bb_valid":true}));
-    let out = api
-        .invocation(
-            &fixture,
-            &[
-                "pull-request",
-                "print-review-request",
-                "--repository",
-                "two",
-                "Other-Team/three",
-            ],
-            &[],
-        )
+    let out = fixture
+        .command(&[
+            "pull-request",
+            "print-review-request",
+            "--repository",
+            "team/one/extra",
+        ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        concat!(
-            "Could someone please review these?\n",
-            "Checks the other workspace https://bitbucket.org/other-team/three/pull-requests/8\n",
-            "Preserves the second repository [low-risk] https://bitbucket.org/team/two/pull-requests/8\n",
-        )
-    );
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
 }
 
 #[test]

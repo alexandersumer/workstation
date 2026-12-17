@@ -57,7 +57,7 @@ and functions and refreshes command hashes when loaded.
 | `workctl auth preflight` | Verify credentials and renew those that need it |
 | `workctl auth inspect --profile code` | Resolve credential requirements without provider calls |
 | `workctl auth exec -- COMMAND` | Run preflight, then launch a command |
-| `workctl pull-request print-review-request [PULL_REQUEST ...]` | Print a copyable review request for open Bitbucket PRs |
+| `workctl pull-request print-review-request [--repository REPOSITORY ... \| PULL_REQUEST ...]` | Print a copyable review request for open Bitbucket PRs |
 | `workctl pull-request read` | Read the active Bitbucket identity, open PRs, or exact PR evidence with native OAuth |
 | `workctl pull-request approve --author-team TEAM_ID WORKSPACE/REPOSITORY ...` | Approve open Bitbucket Cloud pull requests assigned to you in the specified repositories |
 | `workctl git reset [PATH ...]` | Reset primary checkouts to a verified remote branch |
@@ -157,14 +157,20 @@ credential ownership, custom profiles, and failure handling.
 
 ```sh
 workctl pull-request print-review-request
+workctl pull-request print-review-request --repository alta alta-contrib
 workctl pull-request print-review-request 'workspace/repo#123'
 ```
 
 With no arguments, the command finds open Bitbucket Cloud pull requests authored
 by your signed-in account across its workspaces. It checks up to 12 workspaces
-concurrently and shares one rate-limit cooldown. To select specific pull
-requests, pass their Bitbucket Cloud URLs or quoted `WORKSPACE/REPOSITORY#ID`
-references in the order you want them printed.
+concurrently and shares one rate-limit cooldown. To limit discovery to
+repositories, pass `--repository` with one or more values, or repeat the flag.
+Each value is `WORKSPACE/REPOSITORY`, a Bitbucket Cloud repository URL, or a
+bare `REPOSITORY` that matches that name in any workspace. Matching ignores
+case. `--repository` cannot be combined with explicit pull requests.
+
+To select specific pull requests, pass their Bitbucket Cloud URLs or quoted
+`WORKSPACE/REPOSITORY#ID` references in the order you want them printed.
 
 The command skips pull requests already in the merge queue, even when Bitbucket
 still reports them as open. Discovery also skips drafts. If none are eligible,
