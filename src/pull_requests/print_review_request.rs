@@ -13,9 +13,33 @@ pub(crate) struct Options {
     /// Bitbucket pull request URLs or WORKSPACE/REPOSITORY#ID references (default: all open PRs you authored, except drafts and queued merges)
     #[arg(value_name = "PULL_REQUEST", value_parser = pull_request)]
     pull_requests: Vec<Reference>,
+    /// Only include your open PRs in these repositories, as REPOSITORY or WORKSPACE/REPOSITORY
+    #[arg(long = "repository", value_name = "REPOSITORY", num_args = 1.., value_parser = repository_filter, conflicts_with = "pull_requests")]
+    repositories: Vec<String>,
     /// Allow silent OAuth refresh without browser login
     #[arg(long)]
     non_interactive: bool,
+}
+
+fn repository_filter(value: &str) -> Result<String, String> {
+    if valid_slug(value) {
+        Ok(value.to_ascii_lowercase())
+    } else {
+        repository(value).map_err(|_| {
+            "expected REPOSITORY, WORKSPACE/REPOSITORY or a Bitbucket Cloud repository URL".into()
+        })
+    }
+}
+
+fn matches_repository(filters: &[String], full_name: &str) -> bool {
+    filters.is_empty()
+        || filters.iter().any(|filter| {
+            full_name == filter
+                || (!filter.contains('/')
+                    && full_name
+                        .split_once('/')
+                        .is_some_and(|(_, repo)| repo == filter))
+        })
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -289,6 +313,9 @@ fn build_message(options: Options) -> Result<String, String> {
     let mut message = String::new();
     if options.pull_requests.is_empty() {
         for (reference, title) in authored(&client)? {
+            if !matches_repository(&options.repositories, &reference.repository) {
+                continue;
+            }
             append_pull_request(&mut message, &reference, &title)?;
         }
     } else {

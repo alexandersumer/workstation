@@ -2715,6 +2715,35 @@ fn print_review_request_e2e_discovers_authored_open_prs_across_all_pages_and_wor
 }
 
 #[test]
+fn print_review_request_e2e_filters_discovered_prs_by_repository() {
+    let api = PullRequestApi::new("discover_review_requests");
+    let fixture = Fixture::new(json!({"bb_valid":true}));
+    let out = api
+        .invocation(
+            &fixture,
+            &[
+                "pull-request",
+                "print-review-request",
+                "--repository",
+                "two",
+                "Other-Team/three",
+            ],
+            &[],
+        )
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        concat!(
+            "Could someone please review these?\n",
+            "Checks the other workspace https://bitbucket.org/other-team/three/pull-requests/8\n",
+            "Preserves the second repository [low-risk] https://bitbucket.org/team/two/pull-requests/8\n",
+        )
+    );
+}
+
+#[test]
 fn print_review_request_e2e_advances_past_slow_workspaces_and_retries_rate_limits() {
     let api = PullRequestApi::new("workspace_pool");
     let fixture = Fixture::new(json!({"bb_valid":true}));
