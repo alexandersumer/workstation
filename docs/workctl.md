@@ -534,6 +534,21 @@ sudo scripts/fseventsd-guard install --evidence ~/atlassian/.artifacts/fseventsd
 factory watchdog notifies when fseventsd passes 4 GB, which means the guard is
 not running. Each evidence folder is a lead toward the cause.
 
+### Orphaned build reaper
+
+`scripts/orphan-build-reaper` stops builds whose Claude session is gone. When a
+session's CLI exits mid-command, its Bash shell moves under launchd and keeps
+running Gradle or Vitest; on 2026-12-17 one held a 9 GB Kotlin daemon while swap
+was full. A LaunchAgent checks every five minutes and stops a shell's process
+tree the second time it finds it orphaned. Shared Kotlin daemons are left to exit
+on their own. The log is `~/Library/Logs/orphan-build-reaper.log`.
+
+```sh
+scripts/orphan-build-reaper install
+```
+
+`~/.local/libexec/orphan-build-reaper uninstall` removes it.
+
 ### Scheduled cleanup
 
 On macOS, installation writes a launchd agent and loads it for the current login
