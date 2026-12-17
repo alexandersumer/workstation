@@ -1,0 +1,96 @@
+#!/bin/zsh
+# Stops builds whose Claude session is gone. When a session's CLI exits mid-command, its Bash shell is
+# reparented to launchd and keeps running Gradle or Vitest with nobody reading the result. On 2026-12-17
+# one such Gradle test run held a 9 GB Kotlin daemon on a machine already deep in swap.
+# A shell counts as orphaned on the second check that finds it under launchd, so each gets one interval of grace.
+#   orphan-build-reaper check      (what the LaunchAgent runs every 5 minutes)
+#   orphan-build-reaper install    (installs the LaunchAgent and runs one check)
+#   orphan-build-reaper uninstall
+set -u
+SELF=${0:A}
+LABEL=io.github.alexandersumer.orphan-build-reaper
+BIN=$HOME/.local/libexec/orphan-build-reaper
+PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
+LOG=$HOME/Library/Logs/orphan-build-reaper.log
+STATE=$HOME/Library/Caches/orphan-build-reaper/seen
+# Claude Code's Bash tool wraps every command in `zsh -c` with this variable in the script text.
+MARKER=__CLAUDE_CC_START_DIR
+
+usage() { print -u2 "usage: ${SELF:t} check | install | uninstall"; exit 2; }
+
+descendants() {
+  local -A children
+  local pid ppid
+  /bin/ps -axo pid=,ppid= | while read pid ppid; do children[$ppid]+=" $pid"; done
+  local -a queue=($1) found=()
+  while (( ${#queue} )); do
+    pid=${queue[1]}; shift queue
+    found+=($pid)
+    queue+=(${=children[$pid]:-})
+  done
+  print -l $found
+}
+
+check() {
+  mkdir -p ${STATE:h}
+  local -a orphans=() previous=()
+  [[ -f $STATE ]] && previous=(${(f)"$(<$STATE)"})
+  local pid cmd
+  /bin/ps -axo pid=,ppid=,command= | while read pid ppid cmd; do
+    [[ $ppid == 1 && $cmd == */bin/zsh\ -c* && $cmd == *$MARKER* ]] && orphans+=($pid)
+  done
+  print -l $orphans > $STATE
+  local -a victims
+  for pid in $orphans; do
+    (( ${previous[(Ie)$pid]} )) || continue
+    victims=()
+    for p in $(descendants $pid); do
+      # A Kotlin daemon serves every Gradle build on the machine; it exits by itself once idle.
+      [[ $(/bin/ps -o command= -p $p 2>/dev/null) == *KotlinCompileDaemon* ]] || victims+=($p)
+    done
+    print "$(date '+%F %T') orphaned shell $pid: stopping ${#victims} processes"
+    /bin/ps -o pid=,etime=,rss=,command= -p ${(j:,:)victims} 2>/dev/null | cut -c1-240
+    kill -TERM $victims 2>/dev/null
+    sleep 10
+    for p in $victims; do kill -0 $p 2>/dev/null && kill -KILL $p 2>/dev/null && print "  force-stopped $p"; done
+  done
+  print "$(date '+%F %T') ${#orphans} orphaned shells seen"
+}
+
+install_agent() {
+  mkdir -p ${BIN:h} ${PLIST:h} ${LOG:h}
+  /usr/bin/install -m 755 $SELF $BIN
+  cat > $PLIST <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>$BIN</string><string>check</string></array>
+  <key>StartInterval</key><integer>300</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>$LOG</string>
+  <key>StandardErrorPath</key><string>$LOG</string>
+</dict>
+</plist>
+EOF
+  /bin/launchctl bootout gui/$UID/$LABEL 2>/dev/null
+  /bin/launchctl bootstrap gui/$UID $PLIST || exit 1
+  sleep 2
+  tail -1 $LOG
+  print "installed $LABEL: checks every 5 minutes, log $LOG"
+}
+
+uninstall_agent() {
+  /bin/launchctl bootout gui/$UID/$LABEL 2>/dev/null
+  rm -f $PLIST $BIN $STATE
+  print "uninstalled $LABEL"
+}
+
+case ${1:-} in
+  check) check ;;
+  install) install_agent ;;
+  uninstall) uninstall_agent ;;
+  *) usage ;;
+esac
