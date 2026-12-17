@@ -1,0 +1,101 @@
+#!/bin/zsh
+# Keeps fseventsd from swallowing memory: above a ceiling, saves evidence, then restarts it.
+# fseventsd idles in single-digit megabytes; on 2026-12-17 it reached 29 GB and filled swap.
+#   fseventsd-guard check [--ceiling-bytes N] [--evidence DIR]   (root; what the LaunchDaemon runs)
+#   fseventsd-guard install --evidence DIR                       (root; installs and proves the daemon)
+#   fseventsd-guard uninstall                                    (root)
+set -u
+SELF=${0:A}
+LABEL=io.github.alexandersumer.fseventsd-guard
+BIN=/usr/local/libexec/fseventsd-guard
+PLIST=/Library/LaunchDaemons/$LABEL.plist
+LOG=/Library/Logs/fseventsd-guard.log
+CEILING=2000000000
+
+usage() { print -u2 "usage: ${SELF:t} check [--ceiling-bytes N] [--evidence DIR] | install --evidence DIR | uninstall"; exit 2; }
+need_root() { [[ $EUID -eq 0 ]] || { print -u2 "${SELF:t} $1 must run as root (sudo)"; exit 1; }; }
+
+check() {
+  local ceiling=$CEILING evidence=""
+  while (( $# )); do
+    case $1 in
+      --ceiling-bytes) ceiling=$2; shift 2 ;;
+      --evidence) evidence=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [[ -n $evidence && -d $evidence ]] || { print -u2 "evidence directory missing: $evidence"; exit 1; }
+  local pid=$(/usr/bin/pgrep -x fseventsd)
+  [[ -n $pid ]] || { print "$(date '+%F %T') fseventsd not running"; exit 1; }
+  local bytes=$(( $(/bin/ps -o rss= -p $pid) * 1024 ))
+  print "$(date '+%F %T') fseventsd pid $pid resident $bytes bytes, ceiling $ceiling"
+  if (( bytes > ceiling )); then
+    local dir=$evidence/$(date +%Y%m%dT%H%M%S)
+    mkdir -p $dir
+    /usr/bin/footprint -p $pid > $dir/footprint.txt 2>&1
+    /usr/bin/vmmap -summary $pid > $dir/vmmap-summary.txt 2>&1
+    /bin/ps -Axo pid,ppid,lstart,etime,pcpu,rss,command > $dir/processes.txt 2>&1
+    /usr/bin/log show --last 2h --style compact --predicate 'process == "fseventsd" AND messageType >= error' > $dir/fseventsd-errors.txt 2>&1
+    /bin/df -h /System/Volumes/Data > $dir/disk.txt 2>&1
+    /usr/bin/killall fseventsd
+    /usr/sbin/chown -R "$(/usr/bin/stat -f %u $evidence)" $dir
+    print "$(date '+%F %T') restarted fseventsd; evidence in $dir"
+  fi
+  /usr/bin/touch $evidence/last-check
+}
+
+install_daemon() {
+  need_root install
+  [[ $# -eq 2 && $1 == --evidence ]] || usage
+  local evidence=${2:A}
+  mkdir -p $evidence && /usr/sbin/chown "${SUDO_UID:-0}" $evidence
+  /usr/bin/install -d -o root -g wheel -m 755 ${BIN:h}
+  /usr/bin/install -o root -g wheel -m 755 $SELF $BIN
+  local minutes="" m
+  for m in {0..55..5}; do minutes+="<dict><key>Minute</key><integer>$m</integer></dict>"; done
+  cat > $PLIST <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array><string>$BIN</string><string>check</string><string>--evidence</string><string>$evidence</string></array>
+    <key>StartCalendarInterval</key><array>$minutes</array>
+    <key>RunAtLoad</key><true/>
+    <key>StandardOutPath</key><string>$LOG</string>
+    <key>StandardErrorPath</key><string>$LOG</string>
+</dict>
+</plist>
+EOF
+  /usr/sbin/chown root:wheel $PLIST && /bin/chmod 644 $PLIST
+  /bin/launchctl bootout system/$LABEL 2>/dev/null
+  /bin/launchctl bootstrap system $PLIST || exit 1
+  sleep 2
+  # Prove both paths: launchd runs the check, and a forced capture restarts fseventsd.
+  local before=$(/usr/bin/stat -f %m $evidence/last-check 2>/dev/null || print 0)
+  /bin/launchctl kickstart system/$LABEL
+  sleep 3
+  (( $(/usr/bin/stat -f %m $evidence/last-check 2>/dev/null || print 0) > before )) \
+    || { print -u2 "launchd did not run the check; see $LOG"; exit 1; }
+  local old=$(/usr/bin/pgrep -x fseventsd)
+  $BIN check --ceiling-bytes 1 --evidence $evidence | tail -1
+  sleep 3
+  local new=$(/usr/bin/pgrep -x fseventsd)
+  [[ -n $new && $new != $old ]] || { print -u2 "forced check did not restart fseventsd"; exit 1; }
+  print "installed $LABEL: checks every 5 minutes, ceiling $CEILING bytes, evidence in $evidence"
+}
+
+uninstall_daemon() {
+  need_root uninstall
+  /bin/launchctl bootout system/$LABEL 2>/dev/null
+  /bin/rm -f $PLIST $BIN
+  print "removed $LABEL"
+}
+
+case ${1:-} in
+  check) shift; check "$@" ;;
+  install) shift; install_daemon "$@" ;;
+  uninstall) uninstall_daemon ;;
+  *) usage ;;
+esac

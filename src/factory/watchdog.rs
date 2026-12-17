@@ -14,11 +14,12 @@ const DISK_FLOORS: [(u128, &str); 2] = [
     (10_000_000_000, "Disk nearly full: under 10 GB free"),
     (50_000_000_000, "Disk space low: under 50 GB free"),
 ];
-/// fseventsd idles in tens of megabytes; on 2026-12-17 it had silently grown to 29 GB
-/// and filled swap. Alerting early leaves time to snapshot it before a restart.
+/// fseventsd idles in single-digit megabytes; on 2026-12-17 it had silently grown to
+/// 29 GB and filled swap. `scripts/fseventsd-guard` restarts it above 2 GB, so passing
+/// 4 GB means the guard is not running.
 const FSEVENTSD_CEILING: (u128, &str) = (
-    2_000_000_000,
-    "fseventsd is using over 2 GB of memory: snapshot it, then restart it",
+    4_000_000_000,
+    "fseventsd is over 4 GB: the fseventsd guard is not keeping it down",
 );
 const APPLESCRIPT: &str = r#"on run argv
     display notification (item 1 of argv) with title "Software factory"
@@ -526,7 +527,7 @@ mod tests {
         assert!(notice.is_none());
         let alert = Some(FSEVENTSD_CEILING.1);
         assert_eq!(
-            tick_with_host(workspace.path(), now, None, Some(3_000 * mb))
+            tick_with_host(workspace.path(), now, None, Some(5_000 * mb))
                 .1
                 .as_deref(),
             alert
@@ -540,7 +541,7 @@ mod tests {
             .1
             .is_none());
         assert_eq!(
-            tick_with_host(workspace.path(), now, None, Some(3_000 * mb))
+            tick_with_host(workspace.path(), now, None, Some(5_000 * mb))
                 .1
                 .as_deref(),
             alert

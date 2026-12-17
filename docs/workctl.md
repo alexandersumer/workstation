@@ -517,6 +517,23 @@ and reports a failure if Docker is unavailable or either prune fails. The
 container filter uses creation age. Run the script with `--check` to verify the
 local connection without pruning.
 
+### fseventsd memory guard
+
+`scripts/fseventsd-guard` keeps macOS's file-event daemon from filling swap. It
+idles in single-digit megabytes, but on 2026-12-17 it reached 29 GB over 15 days
+for a reason not yet found. A root LaunchDaemon checks it every five minutes; above
+2 GB it saves its memory map, the process list, its recent errors and free space
+to a timestamped evidence folder, then restarts it. Install it once, which also
+proves launchd runs the check and a forced capture restarts fseventsd:
+
+```sh
+sudo scripts/fseventsd-guard install --evidence ~/atlassian/.artifacts/fseventsd-guard
+```
+
+`sudo /usr/local/libexec/fseventsd-guard uninstall` removes it. The software
+factory watchdog notifies when fseventsd passes 4 GB, which means the guard is
+not running. Each evidence folder is a lead toward the cause.
+
 ### Scheduled cleanup
 
 On macOS, installation writes a launchd agent and loads it for the current login
