@@ -20,13 +20,14 @@ Leadership reads these updates. Every surface must be true today, agree with the
 - Read my Slack messages for the window for the dates and commitments I gave others. They override older plans.
 - For a workstream without a live driver, read its evidence directory under `.artifacts/`.
 - Fill the scorecard with the route in memory `alta-shiproom-slo-scorecard-route`. When an objective moves by more than a few points, find the cause before writing it down, broken down by agent, session and day.
+- Evidence ages while you write. Right before each surface, refresh anything still moving, such as gates, open reads and deploys, and let a later report replace an earlier one.
 
 ## Write
 
-- Accomplished: outcomes verified live this week, in one or two plain sentences. State the scope exactly, such as "20% of production hosts" rather than "production". Count something only once it took effect: an approved change that was not saved is not done.
-- Remaining: the concrete steps to the goal, with dates and named blockers. No placeholder actions such as "monitor" or "follow up".
+- Accomplished: where the work stands against its goal, then what this week added, verified live, in one or two plain sentences. State the scope exactly, such as "20% of production hosts" rather than "production". Count something only once it took effect: an approved change that was not saved is not done.
+- Remaining: our steps to the goal, ending with the date it is met. What waits on another team goes under Risks with its owner. No placeholder actions such as "monitor" or "follow up".
 - Risks and comments: only a date at risk or missed, what it waits on, who acts, and any scope moved out.
-- Match last week's length, sentence style, links and mentions on each surface. Lead with the outcome. Say each point once per surface. If the shiproom summary paragraph explains a point, the row does not repeat it.
+- Match last week's length, sentence style, links and mentions on each surface, not its claims: rewrite any cell whose facts moved. Lead with the outcome, as strong as the evidence allows and no stronger. Say each point once per surface. If the shiproom summary paragraph explains a point, the row does not repeat it.
 - Leave out PR piles, hedging, "X, not Y" framing, notes on what did not change, renames presented as progress, retired product terms, and pronouns for people.
 - Atlas: if this week's update already exists, edit it with `twg projects status-update update` and the update's full ARI; otherwise create one. The summary must fit in 280 characters. At risk or off track needs a risk entry. Move the target date when the evidence moves it.
 - Jira: comment only with new facts, and transition a ticket only when its state really changed.
