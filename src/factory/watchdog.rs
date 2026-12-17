@@ -14,6 +14,12 @@ const DISK_FLOORS: [(u128, &str); 2] = [
     (10_000_000_000, "Disk nearly full: under 10 GB free"),
     (50_000_000_000, "Disk space low: under 50 GB free"),
 ];
+/// fseventsd idles in tens of megabytes; on 2026-12-17 it had silently grown to 29 GB
+/// and filled swap. Alerting early leaves time to snapshot it before a restart.
+const FSEVENTSD_CEILING: (u128, &str) = (
+    2_000_000_000,
+    "fseventsd is using over 2 GB of memory: snapshot it, then restart it",
+);
 const APPLESCRIPT: &str = r#"on run argv
     display notification (item 1 of argv) with title "Software factory"
 end run"#;
@@ -136,6 +142,7 @@ pub(super) fn run(workspace: &Path, command: Action, now: i64) -> Result<Value> 
             notify,
             now,
             crate::storage::available(&workspace),
+            fseventsd_resident_bytes(),
             send_notification,
         ),
         Action::Cadence { lane, seconds } => {
@@ -208,12 +215,14 @@ fn tick(
     notify: bool,
     now: i64,
     free_bytes: Option<u128>,
+    fseventsd_bytes: Option<u128>,
     send: impl FnOnce(&str) -> Result<()>,
 ) -> Result<Value> {
     let mut conn = open(workspace, now)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut report = status(&tx, now)?;
     report["disk_free_bytes"] = json!(free_bytes.map(|bytes| bytes as u64));
+    report["fseventsd_resident_bytes"] = json!(fseventsd_bytes.map(|bytes| bytes as u64));
     if notify && notifications_enabled(&tx)? {
         let alerts = desktop_alerts(&report);
         let previous: Option<String> = tx
@@ -278,7 +287,32 @@ fn desktop_alerts(report: &Value) -> Vec<String> {
             alerts.push((*alert).into());
         }
     }
+    if report["fseventsd_resident_bytes"]
+        .as_u64()
+        .is_some_and(|bytes| bytes as u128 > FSEVENTSD_CEILING.0)
+    {
+        alerts.push(FSEVENTSD_CEILING.1.into());
+    }
     alerts
+}
+
+/// Resident size of the system fseventsd; `ps` reports it without root.
+fn fseventsd_resident_bytes() -> Option<u128> {
+    let output = Command::new("/bin/ps")
+        .args(["-Axco", "rss=,comm="])
+        .output()
+        .ok()?;
+    resident_bytes(&String::from_utf8_lossy(&output.stdout), "fseventsd")
+}
+
+fn resident_bytes(ps: &str, command: &str) -> Option<u128> {
+    ps.lines().find_map(|line| {
+        let (kib, name) = line.trim().split_once(char::is_whitespace)?;
+        (name.trim() == command)
+            .then(|| kib.parse::<u128>().ok())
+            .flatten()
+            .map(|kib| kib * 1024)
+    })
 }
 
 fn send_notification(message: &str) -> Result<()> {
@@ -389,11 +423,27 @@ mod tests {
         now: i64,
         free_bytes: Option<u128>,
     ) -> (Value, Option<String>) {
+        tick_with_host(workspace, now, free_bytes, None)
+    }
+
+    fn tick_with_host(
+        workspace: &Path,
+        now: i64,
+        free_bytes: Option<u128>,
+        fseventsd_bytes: Option<u128>,
+    ) -> (Value, Option<String>) {
         let mut notice = None;
-        let report = tick(workspace, true, now, free_bytes, |message| {
-            notice = Some(message.to_owned());
-            Ok(())
-        })
+        let report = tick(
+            workspace,
+            true,
+            now,
+            free_bytes,
+            fseventsd_bytes,
+            |message| {
+                notice = Some(message.to_owned());
+                Ok(())
+            },
+        )
         .unwrap();
         (report, notice)
     }
@@ -466,6 +516,45 @@ mod tests {
     }
 
     #[test]
+    fn fseventsd_growth_notifies_once_until_it_recovers() {
+        let workspace = tempfile::tempdir().unwrap();
+        let now = 10_000;
+        open(workspace.path(), now).unwrap();
+        let mb = 1_000_000;
+        let (report, notice) = tick_with_host(workspace.path(), now, None, Some(40 * mb));
+        assert_eq!(report["fseventsd_resident_bytes"], 40 * mb as u64);
+        assert!(notice.is_none());
+        let alert = Some(FSEVENTSD_CEILING.1);
+        assert_eq!(
+            tick_with_host(workspace.path(), now, None, Some(3_000 * mb))
+                .1
+                .as_deref(),
+            alert
+        );
+        assert!(
+            tick_with_host(workspace.path(), now, None, Some(9_000 * mb))
+                .1
+                .is_none()
+        );
+        assert!(tick_with_host(workspace.path(), now, None, Some(40 * mb))
+            .1
+            .is_none());
+        assert_eq!(
+            tick_with_host(workspace.path(), now, None, Some(3_000 * mb))
+                .1
+                .as_deref(),
+            alert
+        );
+    }
+
+    #[test]
+    fn resident_size_comes_from_the_exact_command() {
+        let ps = "  7680 fseventsd-helper\n 13568 fseventsd\n   512 launchd\n";
+        assert_eq!(resident_bytes(ps, "fseventsd"), Some(13568 * 1024));
+        assert_eq!(resident_bytes(ps, "mds"), None);
+    }
+
+    #[test]
     fn partial_scans_stay_visible_and_failed_or_missed_runs_notify_once() {
         let workspace = tempfile::tempdir().unwrap();
         let now = 10_000;
@@ -486,7 +575,7 @@ mod tests {
 
         conn.execute("UPDATE runs SET outcome='failed'", [])
             .unwrap();
-        assert!(tick(workspace.path(), true, now, None, |_| Err(
+        assert!(tick(workspace.path(), true, now, None, None, |_| Err(
             "send failed".into()
         ))
         .is_err());
