@@ -64,6 +64,7 @@ const REQUIRED_CUSTOM_SKILL_NAMES: &[&str] = &[
     "twg-setup",
     "twg-space-creation",
     "twg-status-rollups",
+    "weekly-updates",
     "workctl",
     "write-review-request",
 ];
