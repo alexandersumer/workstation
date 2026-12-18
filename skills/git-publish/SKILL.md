@@ -25,7 +25,7 @@ Non-default branches are normal publish sources. Never end with "PR not created"
 8. Push the source branch to `origin`, setting upstream if needed, then always create or report a ready-for-review PR to the resolved destination using the PR flow below.
 9. After the PR exists, drive CI and review comments. If the host reports that it is monitoring this exact PR's CI and comments, hand off to it and finish. Otherwise run `clear-merge-blockers` on the PR until CI is green on the latest SHA and nothing actionable remains, or an exact blocker remains.
 
-Before committing, run the repository-required checks and the targeted checks for the change.
+Before committing, run the repository-required checks and the targeted checks for the change. When you run on Sonnet, also have the `opus-reviewer` subagent review the effective diff, and fix its validated findings first.
 
 ## Merge holds
 
