@@ -30,7 +30,7 @@ Names are for teammates who lack your context. Apply this to session titles and 
 - Keep titles near 30 characters so they fit the sidebar; go longer only when a shorter name would be ambiguous. Avoid bare mechanisms or vague nouns such as isolation, cleanup, hygiene or fix without their subject.
 - Leave out ticket keys, shard and environment codes, repository lists and numbers. A short handle is the title in kebab case, such as `headless-workflows-driver`.
 - Use current product terms only. A retired term never appears in new names.
-- A driver's title ends in `driver`. A section driver is named after its section, such as `Adoption driver`. Each session names itself and the workers it starts.
+- A driver's title ends in `driver`, and only a project's one driver uses that word. Each session names itself and the workers it starts.
 
 ## Writing
 
