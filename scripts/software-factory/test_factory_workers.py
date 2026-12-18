@@ -205,14 +205,15 @@ class RobustnessTests(unittest.TestCase):
             with self.assertRaisesRegex(ROBUSTNESS["IncompleteScan"], "routes"):
                 ROBUSTNESS["read_scope"](path, workspace)
 
-    def test_a_scan_four_hours_after_the_last_one_leaves_no_catch_up(self):
+    def test_a_scan_a_day_or_a_missed_run_after_the_last_one_leaves_no_catch_up(self):
         now = NOW * 1000
         recent_alerts = ROBUSTNESS["recent_alerts"]
         reply = lambda *args: ([], {"source": "alerts", "complete": True, "scanned": 0})
-        with patch.dict(recent_alerts.__globals__, query=reply):
-            _, coverage, checkpoint = recent_alerts({}, "route", now - 240 * MINUTE, now)
-        self.assertTrue(all(result["complete"] for result in coverage), coverage)
-        self.assertEqual(checkpoint, now)
+        for gap in (240, 24 * 60 + 10, 48 * 60 + 10):
+            with self.subTest(gap=gap), patch.dict(recent_alerts.__globals__, query=reply):
+                _, coverage, checkpoint = recent_alerts({}, "route", now - gap * MINUTE, now)
+                self.assertTrue(all(result["complete"] for result in coverage), coverage)
+                self.assertEqual(checkpoint, now)
 
     def test_acknowledged_p1_stays_due_after_48_hours(self):
         result = self.observe({self.alert["id"]: self.alert})

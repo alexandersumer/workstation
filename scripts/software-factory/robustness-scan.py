@@ -30,8 +30,9 @@ FOCUS_AREAS = (
 MINUTE = 60_000
 WINDOW = 90 * MINUTE
 OVERLAP = 10 * MINUTE
-# One scan covers the 4-hour lane interval plus a missed run; too-wide queries still halve below.
-CATCH_UP = 9 * 60 * MINUTE
+# One scan covers the daily lane interval plus a missed run; too-wide queries still halve below.
+CATCH_UP = 49 * 60 * MINUTE
+OUTAGE = 72 * 60 * MINUTE
 PAGE_SIZE = 100
 MAX_PAGES = 5
 URGENT = {"P1", "P2"}
@@ -201,9 +202,9 @@ def recent_alerts(scope, route, last_checkpoint, now):
     start = min(now - WINDOW, last_checkpoint - OVERLAP) if last_checkpoint is not None else now - WINDOW
     end = now
     coverage = []
-    if now - start > 24 * 60 * MINUTE:
+    if now - start > OUTAGE:
         coverage.append({"source": f"{route} / catch-up", "complete": False, "scanned": 0,
-                         "reason": "outage exceeded the 24-hour catch-up limit",
+                         "reason": "outage exceeded the 72-hour catch-up limit",
                          "unscanned_ms": [start, now - WINDOW]})
         start = now - WINDOW
     elif now - start > CATCH_UP:
