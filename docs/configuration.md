@@ -27,7 +27,7 @@ Command roles:
 - `check`: non-mutating verification for formatting, build, unit tests, skill validation, and regression tests.
 - `check-codex-skills`: non-mutating verification that `~/.agents/skills` resolves to `skills`, legacy managed Codex links are absent, Codex config has no deprecated/disabled skill-discovery flags, and Codex prompt input sees each managed skill exactly once from both this checkout and the home directory.
 - `check-claude-skills`: non-mutating verification that `~/.claude/skills` mirrors custom skills from `skills`, with every managed link resolving to its registry-validated source and no stale managed links left behind.
-- `check-install`: non-mutating verification that all managed home config links, global agent instructions, Codex skills/config, Claude Code skills, and binary ownership, and that `workctl` matches the checking executable. Use `workctl doctor --managed` to check generated completion drift too.
+- `check-install`: non-mutating verification that all managed home config links, global agent instructions, Claude hooks and reviewer, Codex skills/config, Claude Code skills, and binary ownership, and that `workctl` matches the checking executable. Use `workctl doctor --managed` to check generated completion drift too.
 - `repair-codex-config`: removes deprecated/disabled Codex feature flags from `~/.codex/config.toml`.
 - `prepare`: runs the same verification as `check`.
 - `pre-commit`: validates an isolated snapshot of the Git index, so unstaged and untracked work cannot affect the commit checks. Outside Git, runs `prepare` on the supplied checkout. No home installation is required.
@@ -140,3 +140,16 @@ Expected symlink behavior:
 - Hidden skill directories and directories without `SKILL.md` are not linked into Codex or Claude Code.
 - `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md` link to this workstation checkout's `instructions/global.md` file.
 - Existing non-empty files/directories or unrelated symlinks are not replaced automatically.
+
+## Claude worker policy
+
+`install` links the two hooks and the reviewer from `instructions/claude` into the corresponding `~/.claude` directories. Matching files are adopted. Reconcile a differing file before moving it aside and installing. Run `check-install` to detect link drift.
+
+Claude settings stay user-managed. Set `env.CLAUDE_CODE_SUBAGENT_MODEL` to `sonnet` for Workflow agents. Register these PreToolUse command hooks once, using the absolute home path on this machine.
+
+| Matcher | Command |
+| --- | --- |
+| `^(Agent\|mcp__ccd_session__start_session)$` | `/usr/bin/python3 ~/.claude/hooks/model-guard.py` |
+| `^mcp__.+__slack_(send_message\|schedule_message)$` | `/usr/bin/python3 ~/.claude/hooks/block-slack-dm.py` |
+
+Use `onFailure: block` for the Slack guard. It rejects DM and user IDs. Global instructions govern authorization to post to a channel. The model hook covers agent-initiated calls. Check the model picker yourself for manual sessions.

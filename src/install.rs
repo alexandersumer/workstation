@@ -12,10 +12,33 @@ use std::process::Command;
 
 /// The one source of global agent instructions, relative to the config root.
 const AGENT_INSTRUCTIONS_SOURCE: &str = "instructions/global.md";
-/// Each agent reads its global instructions from its own home path.
-const AGENT_INSTRUCTION_TARGETS: &[(&str, &str)] = &[
-    ("Codex global instructions", ".codex/AGENTS.md"),
-    ("Claude Code global instructions", ".claude/CLAUDE.md"),
+// Label, repository source and home destination for each managed file.
+const AGENT_FILES: &[(&str, &str, &str)] = &[
+    (
+        "Codex global instructions",
+        AGENT_INSTRUCTIONS_SOURCE,
+        ".codex/AGENTS.md",
+    ),
+    (
+        "Claude Code global instructions",
+        AGENT_INSTRUCTIONS_SOURCE,
+        ".claude/CLAUDE.md",
+    ),
+    (
+        "Claude model guard",
+        "instructions/claude/hooks/model-guard.py",
+        ".claude/hooks/model-guard.py",
+    ),
+    (
+        "Claude Slack guard",
+        "instructions/claude/hooks/block-slack-dm.py",
+        ".claude/hooks/block-slack-dm.py",
+    ),
+    (
+        "Claude reviewer",
+        "instructions/claude/agents/opus-reviewer.md",
+        ".claude/agents/opus-reviewer.md",
+    ),
 ];
 
 pub(crate) fn install_command(args: &[String]) -> Result<()> {
@@ -79,7 +102,7 @@ pub(crate) fn install_command(args: &[String]) -> Result<()> {
     apply_skill_links(claude_skill_plan)?;
     install_workctl(&home_dir)?;
     // Last, so an existing hand-written instruction file blocks nothing else.
-    install_agent_instructions(&config_root, &home_dir)?;
+    install_agent_files(&config_root, &home_dir)?;
 
     println!();
     println!(
@@ -99,12 +122,11 @@ pub(crate) fn install_command(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Links every agent's global instruction path to the one shared source.
 /// Attempts every target so one run reports each file that needs adopting.
-fn install_agent_instructions(config_root: &Path, home_dir: &Path) -> Result<()> {
-    let source = config_root.join(AGENT_INSTRUCTIONS_SOURCE);
+fn install_agent_files(config_root: &Path, home_dir: &Path) -> Result<()> {
     let mut errors = Vec::new();
-    for (label, relative_target) in AGENT_INSTRUCTION_TARGETS {
+    for (label, relative_source, relative_target) in AGENT_FILES {
+        let source = config_root.join(relative_source);
         let target = home_dir.join(relative_target);
         if let Some(parent) = target.parent() {
             if let Err(err) = fs::create_dir_all(parent) {
@@ -378,11 +400,11 @@ fn managed_install_link_errors(config_root: &Path, home_dir: &Path) -> Result<Ve
         },
     ];
     managed_links.extend(
-        AGENT_INSTRUCTION_TARGETS
+        AGENT_FILES
             .iter()
-            .map(|(label, relative_target)| ManagedLink {
+            .map(|(label, relative_source, relative_target)| ManagedLink {
                 label,
-                source: config_root.join(AGENT_INSTRUCTIONS_SOURCE),
+                source: config_root.join(relative_source),
                 target: home_dir.join(relative_target),
             }),
     );

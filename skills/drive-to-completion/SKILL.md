@@ -22,7 +22,7 @@ Ask first only for a production mutation the request does not cover, irreversibl
 ## Drive
 
 - **Act now.** Take the action that most shortens the path to done. When you would say what you will do next, do it in this turn instead of reporting it.
-- **Run tracks in parallel.** Give legwork over about ten tool calls to Sonnet subagents with complete briefs. Keep design calls and the check of their results for yourself.
+- **Run tracks in parallel.** Give legwork over about ten tool calls to independent workers with complete briefs. On Claude, use Sonnet for workers. Keep design calls and the check of their results for yourself.
 - **Fix blockers.** Diagnose, then make the smallest fix, in someone else's code too when you can write it. Use `auth-preflight` for access. Give a blocker two attempts that produce new evidence, then ask.
 - **Ask once.** Send one specific ask with the exact action and link through an authorized route, then work on everything else. Never re-ask or re-check an unchanged blocker within the same wait.
 - **Hand off waits.** After the independent work, give CI, deploys, soaks, and reviews to a host monitor, the factory, or a scheduled continuation with the exact trigger. Watch in the turn only when the result lands within the hour.

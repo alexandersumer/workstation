@@ -7,6 +7,8 @@ description: Direct review without subagents of code changes, or of a design, pl
 
 Review directly in this session without subagents. Hold the same bar as the deep reviews: every finding is validated against concrete code, behavior, or conventions.
 
+For a remote PR, read the diff and source at its exact head through the provider or Git objects. Reuse a matching checkout. Create a dedicated review worktree only if verification needs one.
+
 1. **Resolve the target.** When `$ARGUMENTS` or the conversation names a plan, spec, architecture doc, module, subsystem, or API rather than a change, review it as a **design target**. Otherwise review the effective diff: `git diff <base>` plus untracked files, where `<base>` is the merge base with the requested base or PR destination, a valid `origin/HEAD`, or the sole `origin/main` or `origin/master`. If no base is unambiguous, say so and use `HEAD`. For an explicit staged-only or commit-specific request, use that diff. If the diff is empty and no design target is named, stop with a one-line note. Scale depth to risk.
 
 2. **Read conventions and real context.** Read every `CLAUDE.md`, `AGENTS.md`, or `REVIEW.md` in an ancestor directory of a scoped file. Read only enough surrounding code to understand the entry points, callers, state changes, contracts, tests, and failure paths you need to validate findings. For a design target, also read relevant `CONTEXT.md` and `docs/adr/**` so you do not invent names or re-litigate decisions.

@@ -45,6 +45,12 @@ pub(crate) fn run_regression_tests() -> Result<()> {
     test_branch_description_check_helper()?;
     let factory_scripts = config_root_from_exe()?.join("scripts/software-factory");
     run_command(&factory_scripts, "python3", &["test_factory_workers.py"])?;
+    run_command(&factory_scripts, "python3", &["-I", "test_baseline.py"])?;
+    run_command(
+        &config_root_from_exe()?.join("instructions/claude"),
+        "python3",
+        &["test_hooks.py"],
+    )?;
     test_pr_writing_skills_use_branch_description()?;
     test_mutating_skill_write_boundaries()?;
     test_delivery_skills_keep_working_until_done()?;
@@ -716,6 +722,16 @@ pub(crate) fn test_install_command() -> Result<()> {
         assert_symlink_resolves_to(
             &home.path().join(agent_instructions),
             &fixture.path().join("instructions/global.md"),
+        )?;
+    }
+    for file in [
+        "hooks/model-guard.py",
+        "hooks/block-slack-dm.py",
+        "agents/opus-reviewer.md",
+    ] {
+        assert_symlink_resolves_to(
+            &home.path().join(".claude").join(file),
+            &fixture.path().join("instructions/claude").join(file),
         )?;
     }
     let duplicate_ghostty_app_config = home
