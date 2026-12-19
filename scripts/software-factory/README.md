@@ -1,0 +1,20 @@
+# Factory baseline
+
+From the workstation checkout run `python3 -I scripts/software-factory/baseline.py --workspace "$WORKSPACE"` before and after a change. This reads the existing factory ledger and calls `workctl git worktree inventory`. Use `yield.sql` alone for frequent lane checks. The baseline is an on-demand inspection and can take minutes.
+
+- The last 72 hours of lane runs and updated work include bookkeeping. Verified merges and asks are subsets of verified work. Count accepted engineering outcomes separately from evidence for the project's finish line.
+- Current checkout counts cover registered worktrees under the workspace’s `.worktrees`. Open build matches measure ledger coverage. A missing match never means abandoned. Check incomplete reads, failures, broken registrations and orphans before drawing conclusions.
+- Add `--storage` for allocation estimates of fully measured checkouts. APFS sharing makes the sum an estimate, not expected free space. The `target` and `node_modules` lists identify directories for inspection only.
+- Add `--cost PATH/TO/results.json` to include a Claude transcript cost audit. Compare its observed dates to the requested window. Partial days and missing sessions can distort costs. Use account usage for budget decisions.
+
+## Reclaim Cargo output without retiring a checkout
+
+Only in a trusted Rust checkout, verify the root, current HEAD, pending work and absence of running builds or other users. Confirm the literal root `target` is private, untracked, regenerable Cargo output. Hold if linked, shared, redirected by Cargo configuration, used for evidence, or ownership is uncertain. Check both the target and build directories.
+
+```sh
+git status --short
+git ls-files -- target
+cargo clean --dry-run --verbose --offline --locked --target-dir "$PWD/target"
+```
+
+Stop if any tracked path, unexpected output or shared directory is involved. After explicit approval for the exact deletion, recheck under exclusive use and repeat the same Cargo command without `--dry-run`. Compare Git status and filesystem free space before and after. Leave sources, dependency stores, registration and ledger state intact.

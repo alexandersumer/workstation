@@ -44,6 +44,33 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(self.mode(9_500, local(1, 1)), "stop")
         self.assertEqual(self.mode(9_499, local(30, 23)), "normal")
 
+    def test_missing_usage_never_extends_the_last_observation_or_clears_a_stop(self):
+        observed = BUDGET["observed"]
+        with tempfile.TemporaryDirectory() as temp:
+            cache = Path(temp) / "budget.json"
+            now = local(16)
+            self.assertEqual(observed(None, 10000, now, cache)["mode"], "stop")
+            self.assertEqual(observed(1000, 10000, now, cache)["mode"], "normal")
+            self.assertEqual(observed(None, 10000, now + 3600, cache)["mode"], "throttle")
+            self.assertEqual(observed(None, 10000, now + 3601, cache)["mode"], "stop")
+            observed(9600, 10000, now + 4000, cache)
+            self.assertEqual(observed(1000, 10000, now + 4001, cache)["mode"], "stop")
+            self.assertEqual(observed(None, 10000, now + 4002, cache)["spent"], 9600)
+
+    def test_untrusted_or_prior_month_usage_cannot_authorize_work(self):
+        observed = BUDGET["observed"]
+        with tempfile.TemporaryDirectory() as temp:
+            cache = Path(temp) / "budget.json"
+            now = local(1, 0)
+            for contents in ("{", "null", '{"at": 0, "spent": 0}',
+                             json.dumps({"at": now + 1, "spent": 0}),
+                             json.dumps({"at": now, "spent": float("nan")})):
+                cache.write_text(contents)
+                self.assertEqual(observed(None, 10000, now, cache)["mode"], "stop")
+            observed(9900, 10000, now - 1, cache)
+            self.assertEqual(observed(None, 10000, now, cache)["usage"], "unavailable")
+            self.assertEqual(observed(0, 10000, now, cache)["mode"], "normal")
+
     def test_cli_prints_one_json_object(self):
         output = subprocess.run(
             [sys.executable, "-I", str(ROOT / "budget.py"), "--spent", "12.5", "--now", str(local(16))],

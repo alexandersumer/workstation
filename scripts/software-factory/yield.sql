@@ -7,7 +7,10 @@ FROM runs
 WHERE ended IS NOT NULL AND started > strftime('%s', 'now', '-3 days')
 GROUP BY lane ORDER BY runs DESC;
 
-SELECT sum(state = 'verified') AS verified, sum(state = 'canceled') AS canceled,
+SELECT count(*) FILTER (WHERE state = 'verified') AS verified,
+       count(*) FILTER (WHERE state = 'verified' AND key GLOB 'pr:*:merge') AS verified_merge_records,
+       count(*) FILTER (WHERE state = 'verified' AND key GLOB 'ask:*') AS verified_asks,
+       count(*) FILTER (WHERE state = 'canceled') AS canceled,
        round(100.0 * sum(state = 'canceled') / count(*)) AS churn_pct,
        round(sum(state = 'verified') / 3.0, 1) AS verified_per_day
 FROM work
