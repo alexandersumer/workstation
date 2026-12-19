@@ -575,26 +575,22 @@ pub(super) fn build_start(
     require_open_run(tx, run)?;
     required(&evidence, 1000)?;
     required(&next_action, 1200)?;
-    let root = workspace.canonicalize()?.join(".worktrees");
-    let worktree = worktree.canonicalize()?;
-    if worktree.parent() != Some(root.as_path()) || !worktree.join(".git").is_file() {
-        return Err(
-            "builder needs a dedicated Git worktree directly under the workspace .worktrees".into(),
-        );
-    }
-    let path = worktree.to_str().ok_or("invalid worktree path")?;
-    let top = Command::new("git")
-        .arg("-C")
-        .arg(&worktree)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()?;
-    if !top.status.success() || std::str::from_utf8(&top.stdout)?.trim_end_matches('\n') != path {
-        return Err("builder worktree is not registered as a linked Git checkout".into());
-    }
+    let repo: String = tx
+        .query_row(
+            "SELECT repo FROM builder_leases WHERE token=?1",
+            [&claim],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or("builder lease expired")?;
+    let path = super::ownership::checkout(workspace, &worktree, &repo)?;
     let key: String = tx.query_row(
         "SELECT w.key FROM builder_leases b JOIN claims c USING(token) JOIN work w ON w.key=b.work_key
          WHERE c.token=?1 AND c.expires>?2 AND w.owner='resume' AND w.state IN ('ready','active','waiting','blocked')
-           AND (w.build_worktree IS NULL OR w.build_worktree=?3)",
+           AND (w.build_worktree IS NULL OR w.build_worktree=?3)
+           AND NOT EXISTS(SELECT 1 FROM claims WHERE resource='worktree:'||?3 AND expires>?2)
+           AND NOT EXISTS(SELECT 1 FROM builder_leases other JOIN work held ON held.key=other.work_key
+                          WHERE other.token<>?1 AND held.build_worktree=?3)",
         params![claim, now, path],
         |row| row.get(0),
     ).optional()?.ok_or("builder lease expired or the item belongs to another worktree")?;

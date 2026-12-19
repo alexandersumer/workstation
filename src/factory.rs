@@ -2,6 +2,7 @@
 
 mod access;
 mod cleanup;
+mod ownership;
 mod progress;
 mod sweep;
 pub(crate) mod watchdog;
@@ -33,7 +34,7 @@ enum Action {
     /// Open a run receipt before inspecting a scheduled queue.
     Begin {
         lane: Lane,
-        /// Refuse instead of sharing a run that another execution opened within one cadence.
+        /// Refuse overlap until the open run finishes or reaches the abandonment threshold.
         #[arg(long)]
         exclusive: bool,
     },
@@ -193,6 +194,21 @@ enum Action {
     },
     /// Record a candidate and admit it only under the repository's standing policy.
     Admit(Work),
+    /// Bind a dedicated checkout to open work and lease it to the current owner.
+    ClaimWorktree {
+        key: String,
+        owner: String,
+        worktree: PathBuf,
+    },
+    /// Preview or atomically transfer selected open criteria to a replacement driver.
+    HandoffDriver {
+        from: String,
+        to: String,
+        #[arg(required = true)]
+        keys: Vec<String>,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Acquire one renewable claim on a PR, chat, or rollout target.
     Claim {
         resource: String,
@@ -641,6 +657,12 @@ fn execute(options: Options) -> Result<Value> {
     if let Action::ReconcileAsks { dry_run, .. } = options.command {
         return sweep::run(&mut conn, dry_run);
     }
+    let _checkout_lock = matches!(
+        options.command,
+        Action::ClaimWorktree { .. } | Action::BuildStart(_)
+    )
+    .then(|| ownership::checkout_lock(&options.workspace))
+    .transpose()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // The write lock may take long enough for a claim or deadline to expire.
     let value = apply(&tx, options.command, now(), &options.workspace)?;
@@ -667,7 +689,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                 )
                 .optional()?;
             let reused = open.filter(|(_, started)| now - started < cadence);
-            if let (true, Some((id, started))) = (exclusive, reused) {
+            if let (true, Some((id, started))) = (exclusive, open) {
                 return Err(format!(
                     "lane busy: run {id} started {}s ago and is still open; let it finish",
                     now - started
@@ -754,8 +776,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             tx.execute("DELETE FROM runs WHERE ended IS NOT NULL AND ended < ?1 AND
                  id NOT IN (SELECT max(id) FROM runs WHERE ended IS NOT NULL GROUP BY lane,outcome)",
                 [now - 30 * 86400])?;
-            tx.execute("UPDATE runs SET ended=started, outcome='failed', detail='Run stopped before reporting coverage'
-                WHERE ended IS NULL AND started < ?1", [now - 6 * 3600])?;
+            sweep_orphans(tx, now)?;
             tx.execute(
                 "DELETE FROM claims WHERE expires<=?1 AND NOT EXISTS
                  (SELECT 1 FROM receipts WHERE token=claims.token
@@ -905,11 +926,25 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             )?;
             Ok(json!({"repo":repo,"mode":mode,"sources":sources}))
         }
+        Action::ClaimWorktree {
+            key,
+            owner,
+            worktree,
+        } => ownership::acquire(tx, workspace, &key, &owner, &worktree, now),
+        Action::HandoffDriver {
+            from,
+            to,
+            keys,
+            apply,
+        } => ownership::handoff(tx, &from, &to, &keys, apply, now),
         Action::Claim {
             resource,
             worker,
             seconds,
         } => {
+            if resource.starts_with("worktree:") {
+                return Err("use claim-worktree".into());
+            }
             if resource.starts_with("factory:builder:") || resource == "factory:resume:builder" {
                 return Err("reserve builder capacity through build-claim".into());
             }
@@ -982,7 +1017,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                 )
                 .optional()?
                 .ok_or("claim missing or expired")?;
-            if resource.starts_with("factory:builder:") {
+            if resource.starts_with("factory:builder:") || resource.starts_with("worktree:") {
                 return Err(
                     "provider writes need a separate claim on the provider resource".into(),
                 );

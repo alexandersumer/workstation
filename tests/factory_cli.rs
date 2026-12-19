@@ -134,6 +134,7 @@ fn begin_supersedes_a_run_older_than_one_cadence() {
     let factory = Factory::new();
     let old = factory.start("review");
     backdate_run(&factory, &old, 2_400);
+    factory.fail(&["begin", "review", "--exclusive"], "lane busy");
     let fresh = factory.run(&["begin", "review"]);
     assert_ne!(fresh["run"].to_string(), old);
     assert!(fresh.get("reused").is_none());
@@ -154,6 +155,31 @@ fn status_closes_runs_open_longer_than_twice_the_cadence() {
     factory.run(&["status"]);
     assert_eq!(run_row(&factory, &orphan).0.as_deref(), Some("failed"));
     assert_eq!(run_row(&factory, &live).0, None);
+}
+
+#[test]
+fn finishing_another_lane_respects_the_configured_abandonment_window() {
+    let factory = Factory::new();
+    factory.run(&["watchdog", "cadence", "robustness", "14400"]);
+    let live = factory.start("robustness");
+    let other = factory.start("review");
+    backdate_run(&factory, &live, 7 * 3600);
+    factory.run(&[
+        "finish",
+        &other,
+        "complete",
+        "--advanced",
+        "0",
+        "--scanned",
+        "0",
+        "--eligible",
+        "0",
+    ]);
+    assert_eq!(run_row(&factory, &live).0, None);
+    factory.fail(&["begin", "robustness", "--exclusive"], "lane busy");
+    backdate_run(&factory, &live, 3600);
+    factory.run(&["begin", "robustness", "--exclusive"]);
+    assert_eq!(run_row(&factory, &live).0.as_deref(), Some("failed"));
 }
 
 #[test]
@@ -2090,6 +2116,73 @@ fn changing_a_wait_or_routing_it_preserves_the_gate_ladder_and_expiry() {
 }
 
 #[test]
+fn driver_handoff_is_atomic_preserves_wait_and_rejects_pending_delivery() {
+    let factory = Factory::new();
+    let old = "chat:claude/local_before";
+    let new = "chat:claude/local_after";
+    record_work(
+        &factory,
+        "example",
+        "w/repo",
+        old,
+        "waiting",
+        "Pending acceptance",
+        "124",
+    );
+    factory.fail(
+        &["handoff-driver", old, new, "example", "example"],
+        "duplicate criterion",
+    );
+    let before = factory.run(&["list", "--owner", old])["items"][0].clone();
+    assert_eq!(
+        factory.run(&["handoff-driver", old, new, "example"])["applied"],
+        false
+    );
+    factory.fail(
+        &["handoff-driver", old, new, "example", "missing", "--apply"],
+        "expected an open criterion",
+    );
+    let token = factory.claim(old);
+    factory.run(&[
+        "prepare",
+        &token,
+        "dispatch",
+        "--expected",
+        "idle",
+        "--intent",
+        "send work",
+    ]);
+    factory
+        .db()
+        .execute("UPDATE claims SET expires=0", [])
+        .unwrap();
+    factory.fail(
+        &["handoff-driver", old, new, "example", "--apply"],
+        "unresolved writes",
+    );
+    factory.run(&["resolve", "1", "absent", "--evidence", "checked target"]);
+    factory.run(&["handoff-driver", old, new, "example", "--apply"]);
+    let after = factory.run(&["list", "--owner", new])["items"][0].clone();
+    assert_eq!(after["owner"], new);
+    assert_eq!(after["original_chat"], new);
+    for field in [
+        "key",
+        "state",
+        "gate_since",
+        "updated",
+        "due",
+        "evidence",
+        "next_action",
+    ] {
+        assert_eq!(before[field], after[field], "{field}");
+    }
+    factory.fail(
+        &["handoff-driver", old, new, "example", "--apply"],
+        "expected an open criterion",
+    );
+}
+
+#[test]
 fn build_leases_are_repository_scoped_and_only_a_worktree_action_starts_work() {
     let factory = Factory::new();
     for (key, repo) in [
@@ -2124,7 +2217,7 @@ fn build_leases_are_repository_scoped_and_only_a_worktree_action_starts_work() {
     );
 
     let tree = factory.path().join(".worktrees/w-one");
-    let primary = factory.path().join("primary");
+    let primary = factory.path().join("one");
     let git = |args: &[&str]| {
         let output = Command::new("git")
             .current_dir(factory.path())
@@ -2162,6 +2255,41 @@ fn build_leases_are_repository_scoped_and_only_a_worktree_action_starts_work() {
         "--quiet",
         "--detach",
         tree.to_str().unwrap(),
+    ]);
+    let owner = "chat:claude/local_first";
+    let to = "chat:claude/local_next";
+    for key in ["design", "second"] {
+        record_work(&factory, key, "w/one", owner, "active", "Design", "0");
+    }
+    let path = tree.to_str().unwrap();
+    let acquire = ["claim-worktree", "design", owner, path];
+    let cleanup = std::fs::File::open(tree.parent().unwrap()).unwrap();
+    cleanup.try_lock().unwrap();
+    factory.fail(&acquire, "cannot reserve checkout during cleanup");
+    drop(cleanup);
+    let lease = factory.run(&acquire);
+    factory.fail(&acquire, "already claimed");
+    factory.fail(
+        &["claim-worktree", "second", owner, path],
+        "conflicting worktree",
+    );
+    factory.fail(
+        &["handoff-driver", owner, to, "design", "--apply"],
+        "reconcile active claims",
+    );
+    factory.run(&["release", lease["claim"].as_str().unwrap()]);
+    factory.fail(
+        &["claim-worktree", "second", owner, path],
+        "conflicting worktree",
+    );
+    let lease = factory.run(&acquire);
+    factory.run(&["release", lease["claim"].as_str().unwrap()]);
+    factory.run(&[
+        "close",
+        "design",
+        "verified",
+        "--evidence",
+        "Design accepted",
     ]);
     let run = factory.start("intake");
     let token = one["claim"].as_str().unwrap();
@@ -2544,16 +2672,36 @@ fn digest_decisions_show_each_answer_and_its_consequence_on_one_line() {
 fn worktrees_retire_on_positive_evidence_not_age() {
     let factory = Factory::new();
     let root = factory.path().canonicalize().unwrap().join(".worktrees");
+    let primary = factory.path().join("repo");
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    let repo = primary.to_str().unwrap();
+    git(&["init", "-q", repo]);
+    git(&["-C", repo, "commit", "-q", "--allow-empty", "-m", "base"]);
     let make = |name: &str| {
         let dir = root.join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(".git"), "gitdir: elsewhere\n").unwrap();
+        git(&[
+            "-C",
+            repo,
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            dir.to_str().unwrap(),
+        ]);
         dir.to_str().unwrap().to_owned()
     };
     let merged = make("merged");
     let open = make("open");
     let verified = make("verified");
-    make("unknown");
+    let unknown = make("unknown");
+    std::fs::write(Path::new(&unknown).join(".git"), "gitdir: elsewhere\n").unwrap();
     for (key, state) in [
         ("pr:github/o/r/1:task:a", "active"),
         ("pr:github/o/r/1:merge", "verified"),
@@ -2582,8 +2730,12 @@ fn worktrees_retire_on_positive_evidence_not_age() {
         .iter()
         .map(|c| c["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths, [merged.as_str(), verified.as_str()]);
-    assert_eq!(report["kept"]["criterion still open"], 1);
+    assert_eq!(paths, [verified.as_str()]);
+    assert_eq!(report["kept"]["criterion still open"], 2);
+    assert_eq!(
+        report["kept"]["not a linked worktree under the workspace"],
+        1
+    );
 }
 
 #[test]
@@ -2647,6 +2799,8 @@ fn unbound_worktrees_retire_when_merged_and_stay_when_unsafe() {
     let ahead = add("ahead", &[]);
     git(&ahead, &["commit", "-q", "--allow-empty", "-m", "more"]);
     add("detached", &["--detach"]);
+    let review = add("repo-review-123", &["--detach"]);
+    std::fs::write(review.join("notes"), "real work").unwrap();
     let pinned = add("pinned", &[]);
     git(
         &repo,
@@ -2683,7 +2837,7 @@ fn unbound_worktrees_retire_when_merged_and_stay_when_unsafe() {
         .map(|c| c["path"].as_str().unwrap())
         .collect();
     assert_eq!(paths, [merged.to_str().unwrap()]);
-    assert_eq!(report["kept"]["uncommitted changes"], 1);
+    assert_eq!(report["kept"]["uncommitted changes"], 2);
     assert_eq!(report["kept"]["no pull-request lookup for this remote"], 1);
     assert_eq!(report["kept"]["criterion still open"], 1);
     assert_eq!(report["kept"]["detached HEAD"], 1);

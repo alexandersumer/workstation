@@ -377,35 +377,24 @@ def due_work(workspace):
 
 
 def scan_with_receipt(state, now, workspace, checkpoint):
-    run = None
-    expired = 0
-    issue = None
-    try:
-        receipt = factory(workspace, "begin", "robustness")
-        if type(receipt.get("run")) is not int or receipt["run"] < 1:
-            raise IncompleteScan("workctl factory begin: invalid run receipt")
-        run = str(receipt["run"])
-        expired = receipt.get("expired", 0)
-    except IncompleteScan as error:
-        issue = str(error)
+    receipt = factory(workspace, "begin", "robustness", "--exclusive")
+    if type(receipt.get("run")) is not int or receipt["run"] < 1:
+        raise IncompleteScan("workctl factory begin: invalid run receipt")
+    run = str(receipt["run"])
+    expired = receipt.get("expired", 0)
     try:
         result = scan(state, now, read_scope(checkpoint.with_name("scope.json"), workspace), due_work(workspace))
-        if run:
-            result["factory_run"] = int(run)
-            result["factory_advanced"] = expired
-            state["receipts"][-1]["factory_run"] = int(run)
+        result["factory_run"] = int(run)
+        result["factory_advanced"] = expired
+        state["receipts"][-1]["factory_run"] = int(run)
         save(state, checkpoint)
+        return result
     except Exception:
-        if run:
-            try:
-                factory(workspace, "finish", run, "failed", "--advanced", str(expired), "--detail", "Robustness scanner could not finish or save its checkpoint")
-            except IncompleteScan as error:
-                print(error, file=sys.stderr)
+        try:
+            factory(workspace, "finish", run, "failed", "--advanced", str(expired), "--detail", "Robustness scanner could not finish or save its checkpoint")
+        except IncompleteScan as error:
+            print(error, file=sys.stderr)
         raise
-
-    if issue:
-        result["factory_error"] = issue
-    return result
 
 
 def read_scope(path, workspace):

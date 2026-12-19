@@ -2,7 +2,7 @@
 
 use super::Result;
 use crate::pull_requests::read::{BranchLookup, BranchState};
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -23,29 +23,10 @@ fn process_directories() -> Result<BTreeSet<String>> {
         .collect())
 }
 
-fn pr_resource(key: &str) -> Option<String> {
-    let rest = key.strip_prefix("pr:")?;
-    let (resource, _) = rest.split_once(':').unwrap_or((rest, ""));
-    Some(format!("pr:{resource}"))
-}
-
 struct Item {
     key: String,
     state: String,
     open: bool,
-}
-
-/// Why a PR's worktrees are done: its merge check verified, or a provider readback closed its asks.
-fn settled_pr(conn: &Connection, resource: &str) -> Option<String> {
-    conn.query_row(
-        "SELECT key FROM work WHERE substr(key,1,length(?1)+1)=?1||':'
-         AND ((key=?1||':merge' AND state='verified')
-           OR (state='canceled' AND (evidence LIKE 'merged: %' OR evidence LIKE 'closed: %')))
-         LIMIT 1",
-        params![resource],
-        |r| r.get(0),
-    )
-    .ok()
 }
 
 pub(super) fn retire_candidates(conn: &Connection, workspace: &Path) -> Result<Value> {
@@ -69,26 +50,29 @@ pub(super) fn retire_candidates(conn: &Connection, workspace: &Path) -> Result<V
         let (path, item) = row?;
         by_path.entry(path).or_default().push(item);
     }
+    let mut writers = conn.prepare(
+        "SELECT 1 FROM claims c LEFT JOIN builder_leases b USING(token)
+         LEFT JOIN work w ON w.key=b.work_key
+         WHERE c.resource='worktree:'||?1 OR w.build_worktree=?1 LIMIT 1",
+    )?;
     let mut candidates = Vec::new();
     let mut kept: BTreeMap<String, u32> = BTreeMap::new();
     let unbound = unbound_worktrees(&root, &by_path);
     for (path, items) in by_path {
         let directory = Path::new(&path);
-        let pr = items.iter().find_map(|item| {
-            let settled = settled_pr(conn, &pr_resource(&item.key)?)?;
-            Some(format!("pull request settled by {settled}"))
-        });
         let terminal = items.iter().all(|item| !item.open).then(|| {
             let item = &items[0];
             format!("criterion {} is {}", item.key, item.state)
         });
-        let reason = if !directory.starts_with(&root) || !directory.join(".git").is_file() {
+        let reason = if !linked(directory, &root) {
             "not a linked worktree under the workspace".to_owned()
+        } else if writers.exists([&path])? {
+            "writer claim still present".to_owned()
         } else if busy.iter().any(|cwd| Path::new(cwd).starts_with(directory)) {
             "a local process is using it".to_owned()
         } else if let Some(held) = held(directory) {
             held
-        } else if let Some(evidence) = pr.or(terminal) {
+        } else if let Some(evidence) = terminal {
             candidates.push(json!({"path":path,"evidence":evidence}));
             continue;
         } else {
@@ -99,23 +83,22 @@ pub(super) fn retire_candidates(conn: &Connection, workspace: &Path) -> Result<V
     let mut lookup = Lookup::default();
     for path in unbound {
         let directory = Path::new(&path);
-        let reason = if !directory.join(".git").is_file() {
+        let reason = if !linked(directory, &root) {
             "not a linked worktree under the workspace".to_owned()
+        } else if writers.exists([&path])? {
+            "writer claim still present".to_owned()
         } else if busy.iter().any(|cwd| Path::new(cwd).starts_with(directory)) {
             "a local process is using it".to_owned()
-        } else if let Some(lock) = locked(directory) {
-            lock
+        } else if let Some(reason) = held(directory) {
+            reason
         } else if let Some(id) = reviewed_pr(directory) {
-            // A review checkout only ever holds scratch, so its local files go with it.
             match lookup.review(directory, id) {
                 Ok(evidence) => {
-                    candidates.push(json!({"path":path,"evidence":evidence,"discard_local":true}));
+                    candidates.push(json!({"path":path,"evidence":evidence}));
                     continue;
                 }
                 Err(reason) => reason.to_owned(),
             }
-        } else if let Some(held) = held(directory) {
-            held
         } else {
             match lookup.assess(directory) {
                 Ok(evidence) => {
@@ -148,12 +131,34 @@ fn unbound_worktrees(root: &Path, bound: &BTreeMap<String, Vec<Item>>) -> Vec<St
     paths
 }
 
+/// The registration must point back to this checkout, not a copied .git file.
+pub(super) fn linked(directory: &Path, root: &Path) -> bool {
+    let marker = directory.join(".git");
+    directory.parent() == Some(root)
+        && directory.canonicalize().is_ok_and(|path| path == directory)
+        && marker.is_file()
+        && !marker.is_symlink()
+        && git_text(directory, &["rev-parse", "--absolute-git-dir"])
+            .and_then(|dir| std::fs::read_to_string(Path::new(&dir).join("gitdir")).ok())
+            .is_some_and(|back| Path::new(back.trim_end()) == marker)
+}
+
 /// Why `git worktree clean` would refuse the worktree: a git lock or local changes.
 fn held(directory: &Path) -> Option<String> {
     locked(directory).or_else(|| {
-        git_text(directory, &["status", "--porcelain"])
-            .is_some_and(|status| !status.is_empty())
-            .then(|| "uncommitted changes".to_owned())
+        match git_text(
+            directory,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+            ],
+        ) {
+            Some(status) if status.is_empty() => None,
+            Some(_) => Some("uncommitted changes".to_owned()),
+            None => Some("unreadable worktree".to_owned()),
+        }
     })
 }
 
@@ -172,8 +177,10 @@ fn locked(directory: &Path) -> Option<String> {
 fn reviewed_pr(directory: &Path) -> Option<u64> {
     let name = directory.file_name()?.to_str()?;
     let id = review_id(name)?;
-    git_text(directory, &["symbolic-ref", "-q", "HEAD"])
-        .is_none()
+    git(directory, &["symbolic-ref", "-q", "HEAD"])?
+        .status
+        .code()
+        .is_some_and(|code| code == 1)
         .then_some(id)
 }
 

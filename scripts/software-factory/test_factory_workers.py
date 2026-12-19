@@ -203,6 +203,17 @@ class RobustnessTests(unittest.TestCase):
         with patch.dict(self.scan.__globals__, settled_builds=settled_builds, recent_alerts=recent_alerts, query=query):
             return self.scan(self.state, self.now, scope)
 
+    def test_busy_lane_never_scans_or_advances_a_checkpoint(self):
+        start = ROBUSTNESS["scan_with_receipt"]
+        def busy(workspace, *args):
+            self.assertEqual(args, ("begin", "robustness", "--exclusive"))
+            raise ROBUSTNESS["IncompleteScan"]("lane busy")
+        with tempfile.TemporaryDirectory() as temp, patch.dict(start.__globals__, factory=busy):
+            checkpoint = Path(temp) / "checkpoint.json"
+            with self.assertRaisesRegex(ROBUSTNESS["IncompleteScan"], "lane busy"):
+                start({}, NOW, Path(temp), checkpoint)
+            self.assertFalse(checkpoint.exists())
+
     def test_scope_requires_verified_responder_ids(self):
         scope = {
             "site": "ops",
