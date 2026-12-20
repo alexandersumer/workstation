@@ -4,6 +4,7 @@ mod access;
 mod cleanup;
 mod ownership;
 mod progress;
+mod projects;
 mod sweep;
 pub(crate) mod watchdog;
 
@@ -30,7 +31,34 @@ pub(crate) struct Options {
 #[derive(Debug, Subcommand)]
 enum Action {
     /// Read the shared factory worker instructions.
-    Guide,
+    Guide {
+        /// Show only the shared rules and this lane's operating instructions.
+        #[arg(long)]
+        lane: Option<Lane>,
+    },
+    /// List current project bindings, uncovered chat work and routing issues.
+    Projects,
+    /// Recover a project from its ledger and references, without dispatching work.
+    Brief { project: String },
+    /// Register all open work of one verified driver. Preview unless --apply.
+    BindProject {
+        project: String,
+        owner: String,
+        #[arg(required = true)]
+        keys: Vec<String>,
+        #[arg(long)]
+        reference: Option<String>,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Switch a project's driver atomically, leaving external gates in place.
+    HandoffProject {
+        project: String,
+        from: String,
+        to: String,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Open a run receipt before inspecting a scheduled queue.
     Begin {
         lane: Lane,
@@ -572,7 +600,7 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
     let mut conn = Connection::open(db)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
-    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 7 {
+    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? != 8 {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
         match version {
@@ -580,8 +608,8 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
                 tx.execute_batch(include_str!("factory/schema.sql"))?;
                 tx.execute("INSERT INTO installed VALUES (?1)", [timestamp])?;
             }
-            1..=6 => {}
-            7 => {
+            1..=7 => {}
+            8 => {
                 tx.commit()?;
                 return Ok(conn);
             }
@@ -606,18 +634,34 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
             tx.execute_batch("ALTER TABLE work ADD COLUMN consequence TEXT")?;
         }
         tx.execute_batch(include_str!("factory/progress-trigger.sql"))?;
-        tx.pragma_update(None, "user_version", 7)?;
+        tx.execute_batch(include_str!("factory/projects.sql"))?;
+        tx.pragma_update(None, "user_version", 8)?;
         tx.commit()?;
     }
     Ok(conn)
 }
 
 pub(crate) fn run(options: Options, json_output: bool) -> u8 {
-    if matches!(options.command, Action::Guide) {
+    if let Action::Guide { lane } = options.command {
+        let guide = match lane {
+            None => GUIDE.to_owned(),
+            Some(lane) => {
+                let book = include_str!("../docs/factory-lanes.md");
+                let mut sections = book.split("\n## ");
+                let shared = sections.next().unwrap_or_default();
+                let Some(section) =
+                    sections.find(|s| s.lines().next() == Some(name(lane).as_str()))
+                else {
+                    eprintln!("missing lane policy");
+                    return 1;
+                };
+                format!("{shared}\n## {section}")
+            }
+        };
         if json_output {
-            return crate::presentation::json(&json!({"guide":GUIDE}));
+            return crate::presentation::json(&json!({"guide":guide}));
         }
-        print!("{GUIDE}");
+        print!("{guide}");
         return 0;
     }
     match execute(options) {
@@ -672,6 +716,21 @@ fn execute(options: Options) -> Result<Value> {
 
 fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> Result<Value> {
     match command {
+        Action::Projects => projects::list(tx),
+        Action::Brief { project } => projects::brief(tx, &project),
+        Action::BindProject {
+            project,
+            owner,
+            keys,
+            reference,
+            apply,
+        } => projects::bind(tx, &project, &owner, &keys, reference.as_deref(), apply),
+        Action::HandoffProject {
+            project,
+            from,
+            to,
+            apply,
+        } => projects::handoff(tx, &project, &from, &to, apply, now),
         Action::Begin { lane, exclusive } => {
             let merge = matches!(lane, Lane::MergeBitbucket | Lane::MergeGithub);
             let default_cadence = LANES
@@ -936,7 +995,16 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             to,
             keys,
             apply,
-        } => ownership::handoff(tx, &from, &to, &keys, apply, now),
+        } => {
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE owner IN (?1,?2))",
+                [&from, &to],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err("registered driver: use handoff-project".into());
+            }
+            ownership::handoff(tx, &from, &to, &keys, apply, now)
+        }
         Action::Claim {
             resource,
             worker,
@@ -1078,18 +1146,19 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                 if action != Effect::Dispatch || !resource.starts_with("chat:") {
                     return Err(assignment_error.into());
                 }
-                let (repo, criterion, evidence, repair): (String, String, String, bool) = tx
+                let (repo, criterion, evidence, repair, project): (String, String, String, bool, Option<String>) = tx
                     .query_row(
-                        "SELECT repo,criterion,evidence,repair_detected_at IS NOT NULL FROM work WHERE key=?1 AND owner=?2
+                        "SELECT repo,criterion,evidence,repair_detected_at IS NOT NULL,project FROM work WHERE key=?1 AND owner=?2
                          AND state IN ('ready','active','waiting','blocked')",
                         params![key, resource],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?,row.get(4)?)),
                     )
                     .optional()?
                     .ok_or(assignment_error)?;
+                let recovery = project.map(|p| format!("For recovery, read the current project brief with workctl --json factory --workspace {:?} brief {p}.\n", workspace)).unwrap_or_default();
                 Some(format!(
                     "Use my $drive-to-completion skill to continue the existing task.\n\n\
-                     Factory criterion: {key}\nRepository: {repo}\nOutcome to verify: {criterion}\n\
+                     {recovery}Factory criterion: {key}\nRepository: {repo}\nOutcome to verify: {criterion}\n\
                      Action for this turn: {intent}\nRecorded evidence: {evidence}\n\n\
                      An unfinished acceptance criterion of this chat’s own task is in scope. Respect my latest explicit pause, cancellation, or advice-only or planning-only limit. Recheck the evidence and take the action in the existing worktree. \
                      Continue independent authorized work and update this criterion with what advanced or the exact gate, owner, and next check.\n\n\
@@ -1231,7 +1300,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             }
             Ok(json!({"receipt":receipt,"result":result,"changed":previous != result}))
         }
-        Action::Guide
+        Action::Guide { .. }
         | Action::Watchdog { .. }
         | Action::Access { .. }
         | Action::ReconcileAsks { .. }
@@ -1322,6 +1391,10 @@ fn put(tx: &Transaction<'_>, mut work: Work, admit: bool, now: i64) -> Result<Va
         evidence = work.evidence.take().unwrap_or_default();
     }
     let owner = canonical_owner(owner);
+    let owner = match owner.strip_prefix("project:") {
+        Some(project) => projects::owner(tx, project)?,
+        None => owner,
+    };
     for field in [&work.key, &repo, &owner, &capability] {
         required(field, 240)?;
     }

@@ -46,6 +46,7 @@ pub(crate) fn run_regression_tests() -> Result<()> {
     let factory_scripts = config_root_from_exe()?.join("scripts/software-factory");
     run_command(&factory_scripts, "python3", &["test_factory_workers.py"])?;
     run_command(&factory_scripts, "python3", &["-I", "test_baseline.py"])?;
+    run_command(&factory_scripts, "python3", &["-I", "test_portability.py"])?;
     run_command(
         &config_root_from_exe()?.join("instructions/claude"),
         "python3",

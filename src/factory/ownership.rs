@@ -73,6 +73,22 @@ pub(super) fn acquire(
     Ok(lease)
 }
 
+pub(super) fn validate_owner(owner: &str) -> Result<()> {
+    required(owner, 200)?;
+    let id = owner
+        .strip_prefix("chat:claude/")
+        .or_else(|| owner.strip_prefix("chat:local/"))
+        .unwrap_or_default();
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    {
+        return Err("expected a driver chat owner".into());
+    }
+    Ok(())
+}
+
 /// Move only named criteria, in one transaction. Do not reset gate clocks or count a move as progress.
 pub(super) fn handoff(
     tx: &Transaction<'_>,
@@ -82,20 +98,8 @@ pub(super) fn handoff(
     apply: bool,
     now: i64,
 ) -> Result<Value> {
-    for owner in [from, to] {
-        required(owner, 200)?;
-        let id = owner
-            .strip_prefix("chat:claude/")
-            .or_else(|| owner.strip_prefix("chat:local/"))
-            .unwrap_or_default();
-        if id.is_empty()
-            || !id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-        {
-            return Err("expected a driver chat owner".into());
-        }
-    }
+    validate_owner(from)?;
+    validate_owner(to)?;
     if from == to {
         return Err("choose a different destination".into());
     }
@@ -104,20 +108,10 @@ pub(super) fn handoff(
         if !seen.insert(key) {
             return Err("duplicate criterion".into());
         }
-        let busy: bool=tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM claims WHERE expires>?4 AND
-             (resource IN (?1,?2) OR worker=?1 OR resource='worktree:'||(SELECT build_worktree FROM work WHERE key=?3)
-              OR token IN (SELECT token FROM builder_leases WHERE work_key=?3)))
-             OR EXISTS(SELECT 1 FROM receipts WHERE (target=?3 OR resource IN (?1,?2)
-                OR token IN (SELECT token FROM claims WHERE worker=?1))
-              AND result IN ('pending','unknown','observing','reverting'))",
-            params![from,to,key,now],|r|r.get(0))?;
-        if busy {
-            return Err("reconcile active claims and unresolved writes before handoff".into());
-        }
+        idle(tx, from, to, key, now)?;
         let current: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM work WHERE key=?1 AND owner=?2
-            AND state IN ('ready','active','waiting','blocked'))",
+            AND state IN ('candidate','ready','active','waiting','blocked'))",
             [key, from],
             |r| r.get(0),
         )?;
@@ -134,4 +128,19 @@ pub(super) fn handoff(
         }
     }
     Ok(json!({"from":from,"to":to,"keys":keys,"applied":apply}))
+}
+
+pub(super) fn idle(tx: &Transaction<'_>, from: &str, to: &str, key: &str, now: i64) -> Result<()> {
+    let busy: bool=tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM claims WHERE expires>?4 AND
+             (resource IN (?1,?2,?3) OR worker IN (?1,?2) OR resource='worktree:'||(SELECT build_worktree FROM work WHERE key=?3)
+              OR token IN (SELECT token FROM builder_leases WHERE work_key=?3)))
+             OR EXISTS(SELECT 1 FROM receipts WHERE (target=?3 OR resource IN (?1,?2,?3)
+                OR token IN (SELECT token FROM claims WHERE worker IN (?1,?2)))
+              AND result IN ('pending','unknown','observing','reverting'))",
+            params![from,to,key,now],|r|r.get(0))?;
+    if busy {
+        return Err("reconcile active claims and unresolved writes before handoff".into());
+    }
+    Ok(())
 }

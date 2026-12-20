@@ -3690,3 +3690,139 @@ fn open_list_ranks_runnable_work_before_waiting_and_blocked_work() {
     let first = factory.run(&["list", "--owner-prefix", "chat:", "--open", "--limit", "1"]);
     assert_eq!(first["items"][0]["key"], "c-ready");
 }
+
+#[test]
+fn project_recovery_preserves_gates_proposals_and_return_routes() {
+    let f = Factory::new();
+    let old = "chat:claude/local_before";
+    let new = "chat:local/next";
+    record_work(&f, "gate", "w/repo", old, "waiting", "proof", "124");
+    record_work(&f, "idea", "w/repo", old, "ready", "proposal", "125");
+    f.db()
+        .execute("UPDATE work SET state='candidate' WHERE key='idea'", [])
+        .unwrap();
+    f.fail(&["bind-project", "sample", old, "gate"], "all current");
+    assert_eq!(
+        f.run(&["bind-project", "sample", old, "gate", "idea"])["applied"],
+        false
+    );
+    assert_eq!(f.run(&["projects"])["unbound"].as_array().unwrap().len(), 2);
+    f.run(&["bind-project", "sample", old, "gate", "idea", "--apply"]);
+    f.fail(
+        &["handoff-driver", old, new, "gate", "--apply"],
+        "handoff-project",
+    );
+    record_work(
+        &f,
+        "route",
+        "w/repo",
+        "project:sample",
+        "ready",
+        "started",
+        "126",
+    );
+    let db = f.db();
+    db.execute("UPDATE work SET owner='alexander' WHERE key='route'", [])
+        .unwrap();
+    let before = f.run(&["brief", "sample"]);
+    let change = || {
+        db.query_row("SELECT max(id) FROM work_changes", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let cursor = change();
+    assert_eq!(
+        f.run(&["handoff-project", "sample", old, new])["applied"],
+        false
+    );
+    f.claim(old);
+    f.fail(
+        &["handoff-project", "sample", old, new, "--apply"],
+        "active claims",
+    );
+    assert_eq!(f.run(&["brief", "sample"]), before);
+    db.execute("UPDATE claims SET expires=0", []).unwrap();
+    f.run(&["handoff-project", "sample", old, new, "--apply"]);
+    f.fail(
+        &["handoff-project", "sample", old, new, "--apply"],
+        "driver changed",
+    );
+    assert!(db
+        .execute("UPDATE work SET owner=?1 WHERE key='gate'", [old])
+        .is_err());
+    assert_eq!(
+        db.query_row(
+            "SELECT original_chat FROM work WHERE owner='alexander'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        new
+    );
+    let items = f.run(&["brief", "sample"])["items"].clone();
+    assert_eq!(items[0]["owner"], new);
+    assert_eq!(items[1]["owner"], "alexander");
+    assert_eq!(items[2]["state"], "candidate");
+    f.run(&["handoff-project", "sample", new, old, "--apply"]);
+    assert_eq!(f.run(&["brief", "sample"]), before);
+    assert_eq!(change(), cursor);
+}
+
+#[test]
+fn lane_guides_load_only_the_requested_policy() {
+    let f = Factory::new();
+    for name in [
+        "inbox",
+        "resume",
+        "intake",
+        "robustness",
+        "rollout",
+        "review",
+        "merge-bitbucket",
+        "merge-github",
+        "browser",
+        "cleanup",
+    ] {
+        let result = f.run(&["guide", "--lane", name]);
+        let guide = result["guide"].as_str().unwrap();
+        assert_eq!(guide.matches("\n## ").count(), 1);
+        assert!(guide.contains(&format!("\n## {name}\n")));
+    }
+    assert!(!f.path().join(".artifacts").exists());
+}
+
+#[test]
+fn legacy_gate_is_visible_until_routed_to_a_project() {
+    let f = Factory::new();
+    let driver = "chat:claude/local_current";
+    record_work(&f, "seed", "w/repo", driver, "ready", "proof", "100");
+    f.run(&["bind-project", "sample", driver, "seed", "--apply"]);
+    record_work(
+        &f,
+        "legacy",
+        "w/repo",
+        "chat:local/former",
+        "waiting",
+        "pending",
+        "100",
+    );
+    let db = f.db();
+    db.execute("UPDATE work SET owner='resume' WHERE key='legacy';", [])
+        .unwrap();
+    db.execute(
+        "UPDATE work SET gate_since=unixepoch()-180000 WHERE key='legacy'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(f.run(&["projects"])["unbound_gates"][0]["key"], "legacy");
+    db.execute("UPDATE work SET owner=?1 WHERE key='legacy'", [driver])
+        .unwrap();
+    assert_eq!(f.run(&["projects"])["unbound_gates"], json!([]));
+    db.execute("UPDATE work SET owner='resume' WHERE key='legacy'", [])
+        .unwrap();
+    assert_eq!(
+        f.run(&["route-gate", "legacy", "--original-chat"])["owner"],
+        driver
+    );
+}
