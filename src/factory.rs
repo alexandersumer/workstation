@@ -44,10 +44,17 @@ enum Action {
     BindProject {
         project: String,
         owner: String,
-        #[arg(required = true)]
         keys: Vec<String>,
         #[arg(long)]
         reference: Option<String>,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Attach a legacy return route without taking a gate from a person or lane.
+    BindGate {
+        project: String,
+        key: String,
+        original_chat: String,
         #[arg(long)]
         apply: bool,
     },
@@ -725,6 +732,12 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             reference,
             apply,
         } => projects::bind(tx, &project, &owner, &keys, reference.as_deref(), apply),
+        Action::BindGate {
+            project,
+            key,
+            original_chat,
+            apply,
+        } => projects::bind_gate(tx, &project, &key, &original_chat, apply, now),
         Action::HandoffProject {
             project,
             from,

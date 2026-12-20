@@ -190,3 +190,37 @@ pub(super) fn handoff(
     result["project"] = json!(project);
     Ok(result)
 }
+
+/// Recover a historical return address without reopening a gate or recording progress.
+pub(super) fn bind_gate(
+    tx: &Transaction<'_>,
+    project: &str,
+    key: &str,
+    previous: &str,
+    apply: bool,
+    now: i64,
+) -> Result<Value> {
+    let driver = owner(tx, project)?;
+    if previous != "none" {
+        ownership::validate_owner(previous)?;
+    }
+    let gate: String = tx
+        .query_row(
+            "SELECT owner FROM work WHERE key=?1 AND original_chat IS nullif(?2,'none') AND project IS NULL
+         AND owner NOT GLOB 'chat:*' AND state NOT IN ('verified','canceled')",
+            [key, previous],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or("expected an unbound open gate with that return address")?;
+    ownership::idle(tx, previous, &driver, key, now)?;
+    if apply {
+        tx.execute(
+            "UPDATE work SET project=?2,original_chat=?3 WHERE key=?1",
+            [key, project, &driver],
+        )?;
+    }
+    Ok(
+        json!({"key":key,"owner":gate,"project":project,"from":previous,"to":driver,"applied":apply}),
+    )
+}

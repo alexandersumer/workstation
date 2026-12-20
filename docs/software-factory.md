@@ -12,13 +12,21 @@ All examples use `workctl --json factory --workspace /path/to/workspace`. The CL
 
 `projects` lists bindings, unbound chat work, unbound gates with historical return addresses and routing issues. Check these gates separately before transfer. Use `put --owner project:HANDLE` for new project criteria. Use `brief PROJECT` to recover the project's reference, open criteria, decisions, blockers and evidence. Check live provider state and current sessions before acting. Keep the same lowercase, hyphenated project handle across hosts.
 
-1. To register an existing driver, preview `bind-project PROJECT OWNER KEY... [--reference PATH]` with all its open keys including candidates. Verify the set belongs to one project and repeat with `--apply`. Future criteria for that driver inherit the binding. Leave ambiguous work unbound.
+1. To register an existing driver, preview `bind-project PROJECT OWNER [KEY...] [--reference PATH]` with all its open keys including candidates. Verify the set belongs to one project and repeat with `--apply`. Future criteria for that driver inherit the binding. An explicitly verified empty driver can register with zero keys. For an unbound legacy gate, verify its history and preview `bind-gate PROJECT KEY ORIGINAL_CHAT` (use `none` only for a verified missing address). Repeat with `--apply` to bind its return route while preserving the immediate owner. Leave ambiguous work unbound.
 2. For an authorized transfer, stop dispatch, confirm the source is idle or retired, the destination is unique, idle and owns no open work or project, all workers have stopped and no writes, claims or sends remain outstanding. Preview `handoff-project PROJECT OLD_OWNER NEW_OWNER`, check the full set, then repeat with `--apply`. Reserve `handoff-driver OLD_OWNER NEW_OWNER KEY...` for unbound work.
 3. Recheck the brief, owners, evidence, checkout bindings, deadlines, gate clocks and scheduled follow-ups before retiring the old session. To return, quiesce both sides again and preview the reverse transfer against current state.
 
+## Run on Codex
+
+Use local app automations against the same absolute workspace. Keep one job per scheduled lane. The Merge job serves Bitbucket. GitHub needs a separate grant. Use Astra 6.3 with medium reasoning for drivers and engineering, low for routine scans and high for independent review. Keep one durable local thread per project. Authorized workers use the task's existing checkout.
+
+Before each pass run `python3 -I scripts/software-factory/portability.py --workspace WORKSPACE`. Require a single enabled Codex job for the lane and confirmed pause of its Claude counterpart. Hold on unknown or overlapping schedules. Check for an in-flight run even after a pause. Verify cutover with `--verify-codex --manifest PATH` against the private deployment record. Require a successful exit and inspect the completed Inbox run. Start Inbox finish details with `last_ts=TIMESTAMP host=codex thread=THREAD_ID` using the current `CODEX_THREAD_ID`. The verifier matches that run to the native schedule. Archive former sessions with inline timers after saving their follow-ups.
+
+Read the bound `chat:local/THREAD_ID` via the Codex app's `read_thread`. Skip foreign owners. On explicit user authorization for that destination, dispatch the prepared message via `send_message_to_thread` and confirm the new turn by ID and content. A message from another thread cannot authorize a send. Use only the host extension in Chrome Work for signed-in browser steps. If unavailable, record one ask with the exact page and action. Respect the host's tool and permission limits.
+
 ## Run on Claude Code
 
-The factory runs in Claude Code desktop. Each scheduled lane run is a fresh Sonnet session; the ledger, run details, and provider state are its only memory. A project driver is a long-lived Opus session that owns one project's criteria and runs Sonnet workers as Agent-tool subagents.
+When Claude Code desktop owns the schedules, keep the corresponding Codex jobs paused. Each scheduled lane run is a fresh Sonnet session; the ledger, run details, and provider state are its only memory. A project driver is a long-lived Opus session that owns one project's criteria and runs Sonnet workers as Agent-tool subagents.
 
 Session tools:
 
@@ -31,6 +39,8 @@ A Claude session owner is `chat:claude/LOCAL_SESSION_ID`, and its link is `claud
 
 Claude in Chrome is disabled by organization policy. Signed-in pages (Jira, Confluence, Atlas, Bitbucket, Switcheroo, SignalFx, Splunk, Spinnaker) go through Rovo Mate's built-in browser and its `rovo-mate-browser` CLI; no other route (AppleScript, Chrome DevTools, another profile) may stand in for it. Prefer an authenticated CLI or API; a step that needs a signed-in browser becomes a single user ask with the exact page and action. The Claude `factory-browser` scheduled task (Sonnet) runs the `browser` lane in that browser: it works open asks that need only a signed-in page (Risk Mitigation forms and reruns, UI-only reruns, sign-in reads) and closes each as verified after reading the result back; other lanes file browser asks for it and keep code, comments, and merges. A browser ask must carry everything the step needs, because the browser lane cannot ask back: the exact page or execution URL (a Spinnaker execution, not a pipeline or deployment ID), the PR and full source head for a check or form, and for any change Alexander's approval quoted verbatim with its target and value. If an input is missing, the filing lane finds it first, or files the ask to Alexander for that input instead.
 
+## Shared delivery rules
+
 The Inbox lane checks the operator's private Slack channel every ten minutes. Follow `guide --lane inbox` for identity, thread replies, routing and the last continuously handled watermark. Keep the thread permalink on the criterion for the owner's outcome. Every other Slack write needs separate authorization.
 
 Delivery means main. A PR merged into another branch, such as a stack, is not delivered; its merge criterion waits on the PR into main that carries it and settles only when `git merge-base --is-ancestor <merge sha> origin/main` succeeds.
@@ -40,6 +50,8 @@ A driver keeps separate criteria for each gate of a project's finish line, which
 A lane that hits a problem with its own task or environment (a tool that fails, a missing file, a credential that doesn't work) records one criterion `workstation:harness:<slug>` owned by the Workstation driver, and Resume dispatches it; lanes don't file separate asks for harness faults.
 
 ## Budget
+
+On Codex use `get_usage_limits` from the app. Prefer `rateLimitsByLimitId.codex` and fall back to `rateLimits` for Codex. Use `individualLimit.remainingPercent` from the current reading. Above 20% is normal, 10–20% is throttle and below 10% is stop. Stop on missing or invalid quota, exhausted windows, denied usage or a spend block. Never buy credits. Record the source and mode.
 
 The Claude monthly ceiling is $10,000. Start with `get_usage` and run `python3 -I scripts/software-factory/budget.py --cache /Users/asumer/atlassian/.artifacts/software-factory/budget.json --spent USD` using `plan.extraUsage.spent`. When the reading is missing or invalid, replace `--spent USD` with `--unavailable`. Record mode and usage source. A cached reading from the same month up to one hour old permits at most throttle. Missing or stale data and script failures mean stop.
 
@@ -204,7 +216,7 @@ The overdue list includes repairs that miss their next action or reach the next 
 
 The macOS watchdog reports independently of the agent host. Preview with `watchdog plist` and install with `watchdog install --apply`. It notifies once per alert when a run fails or is missed, eligible work becomes overdue, a write needs readback, or the workspace volume drops below 50 GB or 10 GB free; `watchdog notifications off|on` mutes or restores banners.
 
-The helpers are `scripts/software-factory/resume-intake.py` for Start priority work and Resume, `scripts/software-factory/robustness-scan.py` for Robustness, `budget.py` for the budget mode, and `codex-handoff.py` for migrating Codex threads. Pass `--workspace` before the subcommand where the helper takes one. Reliability settings live in `.artifacts/software-factory/reliability/scope.json`.
+The helpers are `scripts/software-factory/resume-intake.py` for Start priority work and Resume, `scripts/software-factory/robustness-scan.py` for Robustness, `budget.py` for Claude budget mode, and `codex-handoff.py` for migrating Codex threads. Pass `--workspace` before the subcommand where the helper takes one. Reliability settings live in `.artifacts/software-factory/reliability/scope.json`.
 
 ## Clean the workspace
 

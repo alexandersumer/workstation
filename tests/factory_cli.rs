@@ -3826,3 +3826,74 @@ fn legacy_gate_is_visible_until_routed_to_a_project() {
         driver
     );
 }
+
+#[test]
+fn binding_a_legacy_return_address_preserves_the_decision_owner_and_deadline() {
+    let f = Factory::new();
+    let driver = "chat:local/current";
+    let old = "chat:claude/local_old";
+    record_work(&f, "seed", "w/repo", driver, "ready", "proof", "100");
+    f.run(&["bind-project", "sample", driver, "seed", "--apply"]);
+    record_work(&f, "gate", "w/repo", old, "waiting", "pending", "124");
+    let apply = ["bind-gate", "sample", "gate", old, "--apply"];
+    f.fail(&apply, "unbound open gate");
+    let db = f.db();
+    db.execute("UPDATE work SET owner='alexander' WHERE key='gate'", [])
+        .unwrap();
+    f.fail(
+        &["bind-gate", "sample", "gate", driver, "--apply"],
+        "unbound open gate",
+    );
+    let before = f.run(&["list", "--owner", "alexander"])["items"][0].clone();
+    assert_eq!(f.run(&apply[..4])["applied"], false);
+    f.claim(old);
+    f.fail(&apply, "active claims");
+    db.execute("UPDATE claims SET expires=0", []).unwrap();
+    assert_eq!(f.run(&apply)["to"], driver);
+    f.fail(&apply, "unbound open gate");
+    let after = f.run(&["list", "--owner", "alexander"])["items"][0].clone();
+    assert_eq!(after["original_chat"], driver);
+    for field in [
+        "owner",
+        "state",
+        "due",
+        "gate_since",
+        "updated",
+        "evidence",
+        "next_action",
+    ] {
+        assert_eq!(after[field], before[field]);
+    }
+    assert_eq!(
+        f.run(&["brief", "sample"])["items"][1]["owner"],
+        "alexander"
+    );
+    assert_eq!(f.run(&["projects"])["unbound_gates"], json!([]));
+}
+
+#[test]
+fn a_driver_without_direct_keys_can_recover_a_lane_gate_without_a_return_address() {
+    let f = Factory::new();
+    let driver = "chat:local/next";
+    record_work(
+        &f,
+        "trial",
+        "w/repo",
+        "resume",
+        "active",
+        "in progress",
+        "124",
+    );
+    f.run(&["bind-project", "trial", driver, "--apply"]);
+    f.run(&["bind-gate", "trial", "trial", "none", "--apply"]);
+    f.run(&[
+        "handoff-project",
+        "trial",
+        driver,
+        "chat:local/new",
+        "--apply",
+    ]);
+    let item = &f.run(&["list", "--owner", "resume"])["items"][0];
+    assert_eq!(item["original_chat"], "chat:local/new");
+    assert_eq!(item["state"], "active");
+}
