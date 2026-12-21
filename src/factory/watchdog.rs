@@ -221,7 +221,7 @@ fn tick(
 ) -> Result<Value> {
     let mut conn = open(workspace, now)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut report = status(&tx, now)?;
+    let mut report = status(&tx, now, workspace)?;
     report["disk_free_bytes"] = json!(free_bytes.map(|bytes| bytes as u64));
     report["fseventsd_resident_bytes"] = json!(fseventsd_bytes.map(|bytes| bytes as u64));
     if notify && notifications_enabled(&tx)? {
@@ -258,11 +258,14 @@ fn tick(
 
 fn desktop_alerts(report: &Value) -> Vec<String> {
     let mut alerts = Vec::new();
+    if report["schedule_error"].is_string() {
+        alerts.push("Factory schedule unavailable. Using fallback intervals".into());
+    }
     for lane in report["lanes"].as_array().into_iter().flatten() {
         let Some(name) = lane["lane"].as_str() else {
             continue;
         };
-        if let Some(state @ ("overdue" | "stalled")) = lane["state"].as_str() {
+        if let Some(state @ ("overdue" | "stalled" | "unknown-schedule")) = lane["state"].as_str() {
             alerts.push(format!("{name}: {state}"));
         } else if lane["coverage"] == "failed" {
             alerts.push(format!("{name}: last run failed"));

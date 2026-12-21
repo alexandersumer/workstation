@@ -5,6 +5,7 @@ mod cleanup;
 mod ownership;
 mod progress;
 mod projects;
+mod schedule;
 mod sweep;
 pub(crate) mod watchdog;
 
@@ -895,7 +896,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             delivered,
             evidence,
         } => progress::digest(tx, check, delivered.zip(evidence), now),
-        Action::Status => status(tx, now),
+        Action::Status => status(tx, now, workspace),
         Action::Put(work) => put(tx, work, false, now),
         Action::Close {
             key,
@@ -2050,10 +2051,11 @@ fn blocked_on_people(tx: &Transaction<'_>, lane: &str) -> Result<bool> {
     )?)
 }
 
-fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
+fn status(tx: &Transaction<'_>, now: i64, workspace: &Path) -> Result<Value> {
     sweep_orphans(tx, now)?;
     let expired = progress::expire_gates(tx, now, None)?;
     let installed = tx.query_row("SELECT at FROM installed", [], |r| r.get::<_, i64>(0))?;
+    let schedules = schedule::schedules(workspace, now);
     let mut lanes = Vec::with_capacity(LANES.len());
     let mut alerts = Vec::new();
     for (lane, default_cadence) in LANES {
@@ -2091,7 +2093,11 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
                 [&lane],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
-        let first_expected = if optional {
+        let schedule = schedules.as_ref().ok().and_then(|jobs| jobs.get(&lane));
+        if matches!(schedule, Some(schedule::Schedule::Paused)) {
+            continue;
+        }
+        let first_expected = if optional && schedule.is_none() {
             let Some(first_started) = first_started else {
                 continue;
             };
@@ -2100,9 +2106,18 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
             installed
         };
         let stalled = progress::stalled(tx, &lane, now)?;
-        let state = if stalled {
+        let missed = match schedule {
+            Some(schedule::Schedule::Unknown) => false,
+            Some(schedule::Schedule::ExpectSince(since)) => {
+                *since > 0 && started.unwrap_or(0) < *since
+            }
+            _ => now - last_finished.unwrap_or(first_expected) >= 2 * cadence,
+        };
+        let state = if matches!(schedule, Some(schedule::Schedule::Unknown)) {
+            "unknown-schedule"
+        } else if stalled {
             "stalled"
-        } else if !on_demand && now - last_finished.unwrap_or(first_expected) >= 2 * cadence {
+        } else if !on_demand && missed {
             "overdue"
         } else if advanced.is_some_and(|count| count > 0) {
             "advancing"
@@ -2117,10 +2132,17 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
                 None => "starting",
             }
         };
-        if state == "overdue" || state == "degraded" || stalled {
+        if matches!(
+            state,
+            "overdue" | "degraded" | "stalled" | "unknown-schedule"
+        ) {
             alerts.push(format!("{lane}: {state}"));
         }
-        lanes.push(json!({"lane":lane,"state":state,"cadence_seconds":cadence,
+        let expected_since = match schedule {
+            Some(schedule::Schedule::ExpectSince(since)) => Some(*since),
+            _ => None,
+        };
+        lanes.push(json!({"expected_since":expected_since,"lane":lane,"state":state,"cadence_seconds":cadence,
             "started":started,"ended":ended,"coverage":latest,
             "last_complete":last_complete,"last_finished":last_finished,
             "scanned":scanned,"eligible":eligible,"advanced":advanced,"detail":detail}));
@@ -2206,6 +2228,6 @@ fn status(tx: &Transaction<'_>, now: i64) -> Result<Value> {
         alerts.push(format!("Blocked on others: {others}"));
     }
     Ok(
-        json!({"schema_version":1,"gates":gates,"open_asks":open_asks,"expired":expired,"lanes":lanes,"overdue":items,"stale":stale,"unsettled":receipts,"alerts":alerts}),
+        json!({"schema_version":1,"gates":gates,"open_asks":open_asks,"expired":expired,"schedule_error":schedules.err().map(|e| e.to_string()),"lanes":lanes,"overdue":items,"stale":stale,"unsettled":receipts,"alerts":alerts}),
     )
 }

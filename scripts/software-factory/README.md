@@ -2,6 +2,8 @@
 
 From the workstation checkout run `python3 -I scripts/software-factory/baseline.py --workspace "$WORKSPACE"` before and after a change. This reads the existing factory ledger and calls `workctl git worktree inventory`. Use `yield.sql` alone for frequent lane checks. The baseline is an on-demand inspection and can take minutes.
 
+Use `--ledger-only` to skip checkout inventory. The seven-day dispatch window ends 24 hours ago. Verification uses the target’s current state and last update, so it measures association with a dispatch, not causation. The narrower count excludes ask, inbox, audit and workstation keys. Repeat sends can include legitimate retries. The scheduler comparison covers seven days of finished local Codex jobs, matching by thread or, for older receipts without a thread, by lane, host and run window. A missing scheduler database gives null coverage. Jobs that never started are visible to the watchdog only.
+
 - The last 72 hours of lane runs and updated work include bookkeeping. Verified merges and asks are subsets of verified work. Count accepted engineering outcomes separately from evidence for the project's finish line.
 - Current checkout counts cover registered worktrees under the workspace’s `.worktrees`. Open build matches measure ledger coverage. A missing match never means abandoned. Check incomplete reads, failures, broken registrations and orphans before drawing conclusions.
 - Add `--storage` for allocation estimates of fully measured checkouts. APFS sharing makes the sum an estimate, not expected free space. The `target` and `node_modules` lists identify directories for inspection only.
