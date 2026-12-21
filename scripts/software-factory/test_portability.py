@@ -100,6 +100,11 @@ class PortabilityTests(unittest.TestCase):
                 self.assertIsNone(check()["live_inbox"])
                 ledger.execute("UPDATE runs SET detail='last_ts=15 host=codex thread=run'")
                 self.assertTrue(check()["verified"])
+                jobs.execute("UPDATE automations SET name='factory-browser' WHERE name='factory-resume'")
+                jobs.commit()
+                self.assertIn("factory-browser: unexpected Codex schedule", check()["structural_errors"])
+                jobs.execute("UPDATE automations SET name='factory-resume' WHERE name='factory-browser'")
+                jobs.commit()
                 proof = root / "proof"
                 proof.write_text("watch-one completed")
                 manifest["watches"] = {"watch-one": dict(retired=True, proof=str(proof),
@@ -109,7 +114,7 @@ class PortabilityTests(unittest.TestCase):
                 tasks.append(dict(id="other", cwd=str(root), enabled=True))
                 tasks[0]["enabled"] = True
                 catalog.write_text(json.dumps(dict(scheduledTasks=tasks)))
-                jobs.execute("UPDATE automations SET prompt='changed' WHERE name='factory-browser'")
+                jobs.execute("UPDATE automations SET prompt='changed' WHERE name='factory-resume'")
                 jobs.execute("DELETE FROM automations WHERE name='factory-intake'")
                 jobs.commit()
                 projects["unbound_gates"].append({"key": "gate"})
@@ -119,7 +124,7 @@ class PortabilityTests(unittest.TestCase):
                 self.assertIn("watch-one: invalid retirement proof or remaining schedule", errors)
                 self.assertIn("unbound_gates", errors)
                 self.assertIn("sample: missing criterion one", errors)
-                self.assertIn("factory-browser: incorrect prompt_sha256", errors)
+                self.assertIn("factory-resume: incorrect prompt_sha256", errors)
                 self.assertIn("factory-intake: missing or ambiguous Codex schedule", errors)
                 self.assertIn(tasks[0]["id"] + ": Claude enabled or unknown", errors)
 

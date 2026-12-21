@@ -328,7 +328,6 @@ enum Lane {
     Cleanup,
     Intake,
     Robustness,
-    Browser,
     Inbox,
 }
 
@@ -346,7 +345,7 @@ fn canonical_owner(owner: String) -> String {
         owner
     }
 }
-const LANES: [(Lane, i64); 10] = [
+const LANES: [(Lane, i64); 9] = [
     (Lane::Resume, 1800),
     (Lane::Review, 1800),
     (Lane::MergeBitbucket, MERGE_CADENCE),
@@ -355,7 +354,6 @@ const LANES: [(Lane, i64); 10] = [
     (Lane::Cleanup, 2 * 3600),
     (Lane::Intake, 3600),
     (Lane::Robustness, 900),
-    (Lane::Browser, 1800),
     (Lane::Inbox, 1800),
 ];
 
@@ -1175,7 +1173,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                      {recovery}Factory criterion: {key}\nRepository: {repo}\nOutcome to verify: {criterion}\n\
                      Action for this turn: {intent}\nRecorded evidence: {evidence}\n\n\
                      An unfinished acceptance criterion of this chat’s own task is in scope. Respect my latest explicit pause, cancellation, or advice-only or planning-only limit. Recheck the evidence and take the action in the existing worktree. \
-                     Continue independent authorized work and update this criterion with what advanced or the exact gate, owner, and next check.\n\n\
+                     Keep going through live verification while any authorized step remains. Handle requested signed-in reads directly under the factory guide. Before stopping, record evidence for each unfinished outcome and hand off each real wait with its owner, trigger and next check. Reuse existing monitors.\n\n\
                      If the recorded gate still holds, take the next step that removes it in this turn: retry it, use an authorized alternative that answers the same criterion, narrow or split the scope, or cancel work that no longer matters. \
                      Reassign to me (owner alexander) only the single decision or grant that nothing else can supply, worded as one action with its link. Re-recording the same wait is not progress.\n\n\
                      For a full local integration environment or local timing benchmark, use the project's existing authorized hosted workflow and keep the original acceptance criteria. \
@@ -2059,10 +2057,7 @@ fn status(tx: &Transaction<'_>, now: i64, workspace: &Path) -> Result<Value> {
     let mut lanes = Vec::with_capacity(LANES.len());
     let mut alerts = Vec::new();
     for (lane, default_cadence) in LANES {
-        let optional = matches!(
-            lane,
-            Lane::Intake | Lane::Robustness | Lane::Browser | Lane::Inbox
-        );
+        let optional = matches!(lane, Lane::Intake | Lane::Robustness | Lane::Inbox);
         // GitHub merges run only when a granted repository has a PR, so silence is not a miss.
         let on_demand = matches!(lane, Lane::MergeGithub);
         let lane = name(lane);

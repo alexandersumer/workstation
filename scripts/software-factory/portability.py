@@ -40,7 +40,7 @@ def destination(owner, claude, codex):
 
 
 LANES = {"factory-" + lane for lane in (
-    "inbox", "resume", "intake", "merge", "browser", "rollout", "robustness", "review", "cleanup"
+    "inbox", "resume", "intake", "merge", "rollout", "robustness", "review", "cleanup"
 )}
 
 
@@ -140,7 +140,7 @@ def verify(result, projects, manifest, ledger, codex):
 
     lanes = manifest["lanes"]
     if set(lanes) != LANES:
-        errors.append("manifest must include exactly the nine factory lanes")
+        errors.append("manifest must include exactly the eight factory lanes")
     watches = manifest.get("watches", {})
     if LANES.intersection(watches):
         errors.append("watch conflicts with lane")

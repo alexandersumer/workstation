@@ -26,7 +26,6 @@ For signed-in work pages (Jira, Confluence, Atlas, Bitbucket, Switcheroo, Signal
 
 - "No Rovo app is serving the browser API", `no_topic_showing` or `browser_use_off`: make it one ask (open Rovo Mate, turn the setting on, or show a Topic) and continue other work.
 - Read back the account on the page before acting, and ask before anything that submits, sends, or deletes.
-- In the software factory, the Claude `factory-browser` scheduled task works the `browser` lane; other lanes file browser asks for it instead of driving pages themselves.
 
 ## The app's built-in browser
 

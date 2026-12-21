@@ -792,12 +792,7 @@ fn a_destination_change_reopens_conflict_repair_without_releasing_the_merge_hold
 
 #[test]
 fn optional_lanes_join_the_watchdog_when_they_start() {
-    for (key, cadence) in [
-        ("intake", 60 * 60),
-        ("robustness", 900),
-        ("browser", 1800),
-        ("inbox", 1800),
-    ] {
+    for (key, cadence) in [("intake", 60 * 60), ("robustness", 900), ("inbox", 1800)] {
         let factory = Factory::new();
         let initial = factory.run(&["status"]);
         assert!(initial["lanes"]
@@ -3781,13 +3776,18 @@ fn lane_guides_load_only_the_requested_policy() {
         "review",
         "merge-bitbucket",
         "merge-github",
-        "browser",
         "cleanup",
     ] {
         let result = f.run(&["guide", "--lane", name]);
         let guide = result["guide"].as_str().unwrap();
         assert_eq!(guide.matches("\n## ").count(), 1);
         assert!(guide.contains(&format!("\n## {name}\n")));
+        if name == "merge-bitbucket" {
+            assert!(guide.contains("Risk Mitigation"));
+        }
+        if name == "rollout" {
+            assert!(guide.contains("execution URL"));
+        }
     }
     assert!(!f.path().join(".artifacts").exists());
 }
