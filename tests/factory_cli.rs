@@ -115,6 +115,58 @@ fn run_row(factory: &Factory, run: &str) -> (Option<String>, Option<String>) {
 }
 
 #[test]
+fn a_dead_scheduled_writer_releases_its_lane_without_stealing_live_work() {
+    let factory = Factory::new();
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".codex/sqlite");
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = rusqlite::Connection::open(dir.join("codex.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE automations(id,name,kind,cwds,target_type,prompt);
+        CREATE TABLE automation_runs(automation_id,thread_id,status);
+        INSERT INTO automation_runs VALUES(1,'first','IN_PROGRESS'),(1,'second','IN_PROGRESS');",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO automations VALUES(1,'Factory Merge','cron',json_array(?1),'project','')",
+        [factory.path().canonicalize().unwrap().to_str().unwrap()],
+    )
+    .unwrap();
+    let start = |id: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_workctl"))
+            .env("HOME", home.path())
+            .env("CODEX_THREAD_ID", id)
+            .args(["--json", "factory", "--workspace"])
+            .arg(factory.path())
+            .args(["begin", "merge-bitbucket", "--exclusive"])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let first = start("first")["run"].as_i64().unwrap().to_string();
+    assert_eq!(
+        run_row(&factory, &first).1.as_deref(),
+        Some("host=codex thread=first")
+    );
+    assert!(start("second")["error"]
+        .as_str()
+        .unwrap()
+        .contains("lane busy"));
+    backdate_run(&factory, &first, 86400);
+    assert!(start("second")["error"]
+        .as_str()
+        .unwrap()
+        .contains("lane busy"));
+    db.execute(
+        "UPDATE automation_runs SET status='ARCHIVED' WHERE thread_id='first'",
+        [],
+    )
+    .unwrap();
+    assert!(start("second")["run"].as_i64().unwrap() > first.parse().unwrap());
+    assert_eq!(run_row(&factory, &first).0.as_deref(), Some("failed"));
+}
+
+#[test]
 fn a_second_begin_reuses_the_open_run_within_one_cadence() {
     let factory = Factory::new();
     let first = factory.run(&["begin", "review"]);
@@ -1353,7 +1405,9 @@ fn dispatch_receipt_links_the_assigned_work_and_both_turns() {
     assert_eq!(dispatch["expected"], "previous-turn");
     assert_eq!(dispatch["prior"], "delivery-turn");
     assert_eq!(dispatch["target"], key);
-    assert_eq!(factory.run(&["run-progress", &run])["advanced"], 1);
+    let counts = factory.run(&["run-progress", &run]);
+    assert_eq!(counts["advanced"], 0);
+    assert_eq!(counts["dispatched"], 1);
     factory.run(&[
         "finish",
         &run,
@@ -1363,9 +1417,9 @@ fn dispatch_receipt_links_the_assigned_work_and_both_turns() {
         "--eligible",
         "1",
         "--advanced",
-        "1",
+        "0",
     ]);
-    assert_eq!(lane(&factory.run(&["status"]), "resume")["advanced"], 1);
+    assert_eq!(lane(&factory.run(&["status"]), "resume")["advanced"], 0);
     let due = factory.run(&["list", "--owner-prefix", "chat:", "--due"]);
     assert_eq!(due["items"][0]["key"], key);
     assert_eq!(due["items"][0]["state"], "active");
@@ -3312,6 +3366,34 @@ fn a_closed_pull_request_cancels_every_criterion_that_is_not_live_rollout_work()
     }
     assert_eq!(sweep.state(&rollout), "active");
     assert_eq!(report["criteria"]["settled"], 2);
+}
+
+#[test]
+fn open_pr_does_not_supersede_observed_repairs() {
+    let factory = Factory::new();
+    let sweep = Sweep::new(&factory);
+    sweep.authenticate("{me}");
+    sweep.serve_open("ws/a#3", "{me}");
+    sweep.criterion(3, "merge", MERGE_LANE);
+    for suffix in ["ci", "conflict"] {
+        let key = sweep.criterion(3, suffix, MERGE_LANE);
+        factory
+            .db()
+            .execute(
+                "UPDATE work SET repair_detected_at=unixepoch() WHERE key=?1",
+                [key],
+            )
+            .unwrap();
+    }
+    for dry in [true, false] {
+        assert_eq!(sweep.run(dry)["criteria"]["superseded"], 0);
+    }
+    for suffix in ["ci", "conflict"] {
+        assert_eq!(
+            sweep.state(&format!("pr:bitbucket/ws/a/3:{suffix}")),
+            "active"
+        );
+    }
 }
 
 #[test]

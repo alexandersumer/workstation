@@ -11,17 +11,57 @@ pub(super) enum Schedule {
     ExpectSince(i64),
 }
 
-pub(super) fn schedules(workspace: &Path, now: i64) -> Result<HashMap<String, Schedule>> {
+fn scheduler() -> Result<Option<Connection>> {
     let Some(home) = std::env::var_os("HOME") else {
-        return Ok(HashMap::new());
+        return Ok(None);
     };
     let path = Path::new(&home).join(".codex/sqlite/codex.db");
     if !path.exists() {
-        return Ok(HashMap::new());
+        return Ok(None);
     }
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(std::time::Duration::from_millis(250))?;
+    Ok(Some(db))
+}
+
+pub(super) fn schedules(workspace: &Path, now: i64) -> Result<HashMap<String, Schedule>> {
+    let Some(db) = scheduler()? else {
+        return Ok(HashMap::new());
+    };
     read(&db, &workspace.canonicalize()?, now)
+}
+
+// A missing or unreadable scheduler is never proof that the previous writer stopped.
+pub(super) fn thread_matches(thread: &str, lane: &str, workspace: &Path, terminal: bool) -> bool {
+    let (Ok(Some(db)), Ok(root)) = (scheduler(), workspace.canonicalize()) else {
+        return false;
+    };
+    matches_run(&db, thread, lane, &root, terminal).unwrap_or(false)
+}
+
+fn matches_run(
+    db: &Connection,
+    thread: &str,
+    lane: &str,
+    workspace: &Path,
+    terminal: bool,
+) -> Result<bool> {
+    let workspace = workspace.to_str().ok_or("invalid workspace")?;
+    Ok(db.query_row(
+        "SELECT count(*)=1 AND count(*) FILTER (
+            WHERE r.thread_id=?1 AND CASE WHEN ?4 THEN r.status IN ('ARCHIVED','COMPLETED','FAILED','PENDING_REVIEW') ELSE r.status='IN_PROGRESS' END
+         )=1
+         FROM automations a LEFT JOIN automation_runs r
+           ON r.automation_id=a.id AND r.thread_id=?1
+         WHERE a.kind='cron' AND a.name LIKE 'Factory %'
+           AND CASE lower(a.name) WHEN 'factory merge' THEN 'merge-bitbucket'
+                    ELSE lower(substr(a.name,9)) END=?2
+           AND CASE WHEN a.target_type='projectless'
+                    THEN instr(' '||a.prompt||' ', ' --workspace '||?3||' ')>0
+                    ELSE json_array_length(a.cwds)=1 AND json_extract(a.cwds,'$[0]')=?3 END",
+        rusqlite::params![thread, lane, workspace, terminal],
+        |row| row.get(0),
+    )?)
 }
 
 fn read(db: &Connection, workspace: &Path, now: i64) -> Result<HashMap<String, Schedule>> {
@@ -127,6 +167,46 @@ fn cutoff(db: &Connection, rule: &str, anchor: Option<i64>, now: i64) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_needs_one_matching_job_and_a_terminal_owner() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            r#"CREATE TABLE automations(id,name,kind,cwds,target_type,prompt);
+            CREATE TABLE automation_runs(automation_id,thread_id,status);
+            INSERT INTO automations VALUES
+              (1,'Factory Merge','cron','["~"]','projectless','F --workspace /work guide'),
+              (2,'Factory Resume','cron','["/work"]','project','');
+            INSERT INTO automation_runs VALUES
+              (1,'old','ARCHIVED'),(1,'new','IN_PROGRESS'),(2,'other','FAILED');"#,
+        )?;
+        let done = |thread, lane| matches_run(&db, thread, lane, Path::new("/work"), true);
+        assert!(done("old", "merge-bitbucket")?);
+        assert!(done("other", "resume")?);
+        assert!(!done("new", "merge-bitbucket")?);
+        assert!(!done("missing", "merge-bitbucket")?);
+        assert!(!done("other", "merge-bitbucket")?);
+        assert!(!matches_run(
+            &db,
+            "old",
+            "merge-bitbucket",
+            Path::new("/wor"),
+            true
+        )?);
+        db.execute(
+            "UPDATE automation_runs SET status='UNKNOWN' WHERE thread_id='old'",
+            [],
+        )?;
+        assert!(!done("old", "merge-bitbucket")?);
+        db.execute(
+            "UPDATE automation_runs SET status='COMPLETED' WHERE thread_id='old'",
+            [],
+        )?;
+        assert!(done("old", "merge-bitbucket")?);
+        db.execute("INSERT INTO automations SELECT 3,name,kind,cwds,target_type,prompt FROM automations WHERE id=1", [])?;
+        assert!(!done("old", "merge-bitbucket")?);
+        Ok(())
+    }
 
     #[test]
     fn detects_two_misses_across_overnight_gaps_and_skips_pauses() -> Result<()> {

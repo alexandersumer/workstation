@@ -333,6 +333,7 @@ fn judge(ask: &Ask, reads: &Reads) -> Verdict {
 }
 
 struct Criterion {
+    repair: bool,
     key: String,
     owner: String,
     pr: Pr,
@@ -345,7 +346,9 @@ impl Criterion {
     }
 
     fn merge_lane_subcriterion(&self) -> bool {
-        self.owner == MERGE_LANE_OWNER && MERGE_LANE_SUBCRITERIA.contains(&self.suffix.as_str())
+        !self.repair
+            && self.owner == MERGE_LANE_OWNER
+            && MERGE_LANE_SUBCRITERIA.contains(&self.suffix.as_str())
     }
 
     /// The criterion that tracks this PR's terminal merge.
@@ -438,23 +441,28 @@ fn load_criteria(
     asks: &BTreeSet<String>,
 ) -> Result<(Vec<Criterion>, BTreeSet<String>)> {
     let mut query = conn.prepare(&format!(
-        "SELECT key,owner FROM work
+        "SELECT key,owner,repair_detected_at IS NOT NULL AND repair_verified_at IS NULL FROM work
          WHERE key LIKE 'pr:%' AND {OPEN} ORDER BY key"
     ))?;
     let rows = query
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let criteria = rows
         .into_iter()
-        .filter(|(key, _)| !asks.contains(key))
-        .filter_map(|(key, owner)| {
+        .filter(|(key, _, _)| !asks.contains(key))
+        .filter_map(|(key, owner, repair)| {
             let (pr, suffix) = parse_key(&key)?;
             let suffix = suffix.to_owned();
             Some(Criterion {
                 key,
                 owner,
+                repair,
                 pr,
                 suffix,
             })
@@ -541,6 +549,11 @@ fn settle_criteria(
             Outcome::Supersede { evidence, create } => {
                 let replacement = criterion.merge_key();
                 if let Some(tx) = &tx {
+                    // A repair may have opened during the provider read.
+                    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM work WHERE key=?1 AND owner=?2 AND repair_detected_at IS NULL)", rusqlite::params![key,MERGE_LANE_OWNER], |row| row.get::<_,bool>(0))? {
+                        kept += 1;
+                        continue;
+                    }
                     if create {
                         let repo = &criterion.pr.repo;
                         let name = repo.rsplit('/').next().unwrap_or(repo);

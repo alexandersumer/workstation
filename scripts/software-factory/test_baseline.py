@@ -22,6 +22,8 @@ class Baseline(unittest.TestCase):
                 CREATE TABLE work(key, state, updated INTEGER, owner, build_worktree, due, gate_since);
                 INSERT INTO work(key,state,updated,owner,build_worktree) VALUES
                     ('pr:main:merge','verified',strftime('%s','now'),'merge','old'),
+                    ('pr:main:runtime','verified',strftime('%s','now'),'rollout',NULL),
+                    ('pr:main:rollout:stage','verified',strftime('%s','now'),'rollout',NULL),
                     ('ask:merge','verified',strftime('%s','now'),'alexander',NULL),
                     ('build','active',strftime('%s','now'),'resume','current'),
                     ('pr:old:merge','verified',0,'merge',NULL);
@@ -29,7 +31,9 @@ class Baseline(unittest.TestCase):
             db.close()
             report, bound = baseline["ledger"](path)
             self.assertEqual(bound, {"current"})
-            self.assertEqual(report["work_72h"]["verified"], 2)
+            self.assertEqual(report["work_72h"]["verified"], 4)
+            self.assertEqual(report["work_72h"]["verified_runtime_records"], 1)
+            self.assertEqual(report["work_72h"]["verified_rollout_records"], 1)
             self.assertEqual(report["work_72h"]["verified_merge_records"], 1)
             self.assertEqual(report["work_72h"]["verified_asks"], 1)
 

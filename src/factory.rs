@@ -751,28 +751,35 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                 .map_or(3600, |(_, cadence)| *cadence);
             let lane = name(lane);
             let cadence = watchdog::cadence(tx, &lane, default_cadence)?;
-            sweep_orphans(tx, now)?;
-            let open: Option<(i64, i64)> = tx
+            sweep_orphans(tx, now, workspace)?;
+            let open: Option<(i64, i64, bool)> = tx
                 .query_row(
-                    "SELECT id,started FROM runs WHERE lane=?1 AND ended IS NULL ORDER BY id DESC LIMIT 1",
+                    "SELECT id,started,detail IS NOT NULL FROM runs WHERE lane=?1 AND ended IS NULL ORDER BY id DESC LIMIT 1",
                     [&lane],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?,r.get(2)?)),
                 )
                 .optional()?;
-            let reused = open.filter(|(_, started)| now - started < cadence);
-            if let (true, Some((id, started))) = (exclusive, open) {
+            let reused = open.filter(|(_, started, _)| now - started < cadence);
+            if let Some((id, started, _)) = open.filter(|(_, _, scheduled)| exclusive || *scheduled)
+            {
                 return Err(format!(
                     "lane busy: run {id} started {}s ago and is still open; let it finish",
                     now - started
                 )
                 .into());
             }
-            let id = if let Some((id, _)) = reused {
+            let id = if let Some((id, _, _)) = reused {
                 id
             } else {
+                let owner = std::env::var("CODEX_THREAD_ID")
+                    .ok()
+                    .filter(|thread| {
+                        exclusive && schedule::thread_matches(thread, &lane, workspace, false)
+                    })
+                    .map(|thread| format!("{SCHEDULED_OWNER}{thread}"));
                 tx.execute(
-                    "INSERT INTO runs(lane,started,change_cursor) VALUES (?1,?2,(SELECT coalesce(max(id),0) FROM work_changes))",
-                    params![lane, now],
+                    "INSERT INTO runs(lane,started,change_cursor,detail) VALUES (?1,?2,(SELECT coalesce(max(id),0) FROM work_changes),?3)",
+                    params![lane, now,owner],
                 )?;
                 let id = tx.last_insert_rowid();
                 tx.execute(
@@ -847,7 +854,7 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
             tx.execute("DELETE FROM runs WHERE ended IS NOT NULL AND ended < ?1 AND
                  id NOT IN (SELECT max(id) FROM runs WHERE ended IS NOT NULL GROUP BY lane,outcome)",
                 [now - 30 * 86400])?;
-            sweep_orphans(tx, now)?;
+            sweep_orphans(tx, now, workspace)?;
             tx.execute(
                 "DELETE FROM claims WHERE expires<=?1 AND NOT EXISTS
                  (SELECT 1 FROM receipts WHERE token=claims.token
@@ -1294,9 +1301,6 @@ fn apply(tx: &Transaction<'_>, command: Action, now: i64, workspace: &Path) -> R
                     "UPDATE receipts SET result=?2,resolved=?3,evidence=?4,prior=coalesce(?5,prior) WHERE id=?1",
                     params![receipt, result, now, evidence, destination_turn],
                 )?;
-                if chat_dispatch && digest_day.is_none() && result == "applied" {
-                    progress::count_dispatch(tx, receipt, &evidence, now)?;
-                }
                 if let Some(day) = digest_day.filter(|_| result == "applied") {
                     tx.execute(
                         "UPDATE digests SET delivered=?2,evidence=?3 WHERE day=?1 AND delivered IS NULL",
@@ -2005,20 +2009,43 @@ fn receipts(
     Ok(json!({"receipts":receipts}))
 }
 
-/// Close runs left open longer than twice their lane's cadence.
-fn sweep_orphans(tx: &Transaction<'_>, now: i64) -> Result<usize> {
-    let mut closed = 0;
-    for (lane, default_cadence) in LANES {
-        let lane = name(lane);
-        let cadence = watchdog::cadence(tx, &lane, default_cadence)?;
-        closed += tx.execute(
-            "UPDATE runs SET ended=started,outcome='failed',
-             detail='abandoned: open longer than twice the lane cadence'
-             WHERE lane=?1 AND ended IS NULL AND started<=?2",
-            params![lane, now - 2 * cadence],
-        )?;
+// Open scheduled runs identify the writer until finish replaces detail with the scan result.
+// Never take a known writer's lane on elapsed time alone. Pending receipts outlive recovery.
+const SCHEDULED_OWNER: &str = "host=codex thread=";
+
+fn sweep_orphans(tx: &Transaction<'_>, now: i64, workspace: &Path) -> Result<()> {
+    let mut query = tx.prepare("SELECT id,lane,started,detail FROM runs WHERE ended IS NULL")?;
+    let open = query
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, lane, started, detail) in open {
+        let reason = if let Some(thread) = detail
+            .as_deref()
+            .and_then(|s| s.strip_prefix(SCHEDULED_OWNER))
+        {
+            if !schedule::thread_matches(thread, &lane, workspace, true) {
+                continue;
+            }
+            format!("abandoned: scheduler finished without a receipt host=codex thread={thread}")
+        } else {
+            let Some((_, default)) = LANES.iter().find(|(known, _)| name(*known) == lane) else {
+                continue;
+            };
+            if now - started < 2 * watchdog::cadence(tx, &lane, *default)? {
+                continue;
+            }
+            "abandoned: open longer than twice the lane cadence".to_string()
+        };
+        tx.execute("UPDATE runs SET ended=started,outcome='failed',detail=?2 WHERE id=?1 AND ended IS NULL",params![id,reason])?;
     }
-    Ok(closed)
+    Ok(())
 }
 
 const ALERT_KEYS: usize = 10;
@@ -2050,7 +2077,7 @@ fn blocked_on_people(tx: &Transaction<'_>, lane: &str) -> Result<bool> {
 }
 
 fn status(tx: &Transaction<'_>, now: i64, workspace: &Path) -> Result<Value> {
-    sweep_orphans(tx, now)?;
+    sweep_orphans(tx, now, workspace)?;
     let expired = progress::expire_gates(tx, now, None)?;
     let installed = tx.query_row("SELECT at FROM installed", [], |r| r.get::<_, i64>(0))?;
     let schedules = schedule::schedules(workspace, now);

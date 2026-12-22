@@ -24,6 +24,20 @@ fn keys(tx: &Transaction<'_>, driver: &str) -> Result<Vec<String>> {
 
 pub(super) fn list(tx: &Transaction<'_>) -> Result<Value> {
     let mut projects = Vec::new();
+    let now = super::now();
+    // Only the current driver's own due work is dispatchable. A delegated gate
+    // still covers the project even when there is nothing in the driver's queue.
+    let mut coverage = tx.prepare(
+        "SELECT w.key,w.owner=?2,w.state IN ('ready','active') AND w.due<=?3,
+                CASE WHEN c.id<=d.work_cursor THEN d.prepared END
+         FROM work w LEFT JOIN work_changes c USING(key)
+         LEFT JOIN receipts d ON d.id=(
+             SELECT id FROM receipts WHERE resource=?2 AND action='dispatch'
+               AND result='applied' AND target=w.key ORDER BY id DESC LIMIT 1)
+         WHERE w.project=?1 AND w.state NOT IN ('verified','canceled')
+         ORDER BY (w.key GLOB 'ask:*' OR w.key GLOB 'audit:*' OR w.key GLOB 'workstation:*'),
+                  w.due,w.key",
+    )?;
     let mut drivers =
         tx.prepare("SELECT project,owner,reference FROM projects ORDER BY project")?;
     for row in drivers.query_map([], |r| {
@@ -34,7 +48,30 @@ pub(super) fn list(tx: &Transaction<'_>) -> Result<Value> {
         ))
     })? {
         let (project, driver, reference) = row?;
-        projects.push(json!({"project":project,"owner":driver,"keys":keys(tx,&driver)?,"reference":reference}));
+        let mut due_keys = Vec::new();
+        let mut delegated_keys = Vec::new();
+        let mut unchanged_dispatches = Vec::new();
+        let mut open_count = 0;
+        let mut rows = coverage.query(params![project, driver, now])?;
+        while let Some(row) = rows.next()? {
+            open_count += 1;
+            let key: String = row.get(0)?;
+            if !row.get::<_, bool>(1)? {
+                delegated_keys.push(key);
+                continue;
+            }
+            if let Some(prepared) = row.get::<_, Option<i64>>(3)? {
+                unchanged_dispatches.push(json!({"key":key,"prepared":prepared}));
+            }
+            if row.get::<_, bool>(2)? {
+                due_keys.push(key);
+            }
+        }
+        projects.push(json!({
+            "project":project, "owner":driver, "keys":keys(tx,&driver)?, "reference":reference,
+            "open_count":open_count, "due_keys":due_keys, "delegated_keys":delegated_keys,
+            "unchanged_dispatches":unchanged_dispatches
+        }));
     }
     let mut unbound = Vec::new();
     let mut issues = Vec::new();
@@ -223,4 +260,46 @@ pub(super) fn bind_gate(
     Ok(
         json!({"key":key,"owner":gate,"project":project,"from":previous,"to":driver,"applied":apply}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_separates_delegation_and_detects_changes_after_dispatch() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch(
+            "CREATE TABLE projects(project,owner,reference);
+             INSERT INTO projects VALUES ('a','chat:a',NULL), ('b','chat:b',NULL);
+             CREATE TABLE work(key,owner,state,due,project,original_chat);
+             INSERT INTO work VALUES
+               ('workstation:admin','chat:a','ready',0,'a',NULL),
+               ('ship','chat:a','active',1,'a',NULL),
+               ('future','chat:a','ready',unixepoch()+3600,'a',NULL),
+               ('gate','alexander','waiting',0,'a','chat:a'),
+               ('done','chat:b','verified',0,'b',NULL);
+             CREATE TABLE work_changes(key,id);
+             INSERT INTO work_changes VALUES ('ship',3);
+             CREATE TABLE receipts(id,resource,action,result,target,work_cursor,prepared);
+             INSERT INTO receipts VALUES (1,'chat:a','dispatch','applied','ship',3,100);",
+        )
+        .unwrap();
+        let result = list(&tx).unwrap();
+        let a = &result["projects"][0];
+        assert_eq!(a["open_count"], 4);
+        assert_eq!(a["due_keys"], json!(["ship", "workstation:admin"]));
+        assert_eq!(a["delegated_keys"], json!(["gate"]));
+        assert_eq!(
+            a["unchanged_dispatches"],
+            json!([{"key":"ship","prepared":100}])
+        );
+        assert_eq!(result["projects"][1]["open_count"], 0);
+        tx.execute("UPDATE work_changes SET id=4", []).unwrap();
+        assert_eq!(
+            list(&tx).unwrap()["projects"][0]["unchanged_dispatches"],
+            json!([])
+        );
+    }
 }

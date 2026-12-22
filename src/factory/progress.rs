@@ -103,33 +103,8 @@ pub(super) fn count(tx: &Transaction<'_>, run: i64) -> Result<Value> {
         tx.query_row("SELECT count(*) FROM advances WHERE run=?1", [run], |row| {
             row.get(0)
         })?;
-    Ok(json!({"run":run,"advanced":advanced}))
-}
-
-/// A confirmed delivery to the owning chat advances the run that dispatched it.
-pub(super) fn count_dispatch(
-    tx: &Transaction<'_>,
-    receipt: i64,
-    evidence: &str,
-    now: i64,
-) -> Result<()> {
-    let target: Option<(String, i64)> = tx
-        .query_row(
-            "SELECT d.target,d.factory_run FROM receipts d JOIN runs r ON r.id=d.factory_run
-             JOIN work w ON w.key=d.target WHERE d.id=?1",
-            [receipt],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    if let Some((key, run)) = target {
-        record(tx, run, &key, "dispatch", evidence, now)?;
-        tx.execute(
-            "UPDATE runs SET advanced=(SELECT count(*) FROM advances WHERE run=?1)
-             WHERE id=?1 AND ended IS NOT NULL",
-            [run],
-        )?;
-    }
-    Ok(())
+    let dispatched: u32 = tx.query_row("SELECT count(DISTINCT target) FROM receipts WHERE factory_run=?1 AND action='dispatch' AND result='applied' AND target NOT GLOB 'digest:*'", [run], |row| row.get(0))?;
+    Ok(json!({"run":run,"advanced":advanced,"dispatched":dispatched}))
 }
 
 /// A lane stalls when it reports eligible work it cannot move, or when it keeps

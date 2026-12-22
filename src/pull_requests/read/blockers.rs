@@ -154,7 +154,8 @@ fn describe(
     let next = next_step(&Evidence {
         ci,
         conflict: conflict == Some(true),
-        comments_open: !unaddressed.is_empty() || !open_tasks.is_empty() || open_findings > 0,
+        comments_open: !unaddressed.is_empty(),
+        required_changes: !open_tasks.is_empty() || open_findings > 0,
         approved: approvals as u64 >= required && changes_requested == 0,
     });
     let blocker_key = blocker_key(
@@ -195,6 +196,7 @@ struct Evidence {
     ci: &'static str,
     conflict: bool,
     comments_open: bool,
+    required_changes: bool,
     approved: bool,
 }
 
@@ -205,8 +207,11 @@ fn next_step(evidence: &Evidence) -> &'static str {
         "fix-ci"
     } else if evidence.conflict {
         "resolve-conflict"
-    } else if evidence.comments_open {
+    } else if evidence.required_changes {
         "address-comments"
+    } else if evidence.comments_open {
+        // Last speaker is a discovery signal. Only a full thread read can establish actionability.
+        "review-comments"
     } else if evidence.ci == "running" {
         "await-ci"
     } else if !evidence.approved {
@@ -516,6 +521,7 @@ mod tests {
             ci,
             conflict: false,
             comments_open: false,
+            required_changes: false,
             approved: true,
         }
     }
@@ -536,7 +542,14 @@ mod tests {
             comments_open: true,
             ..evidence("running")
         };
-        assert_eq!(next_step(&comments), "address-comments");
+        assert_eq!(next_step(&comments), "review-comments");
+        assert_eq!(
+            next_step(&Evidence {
+                required_changes: true,
+                ..comments
+            }),
+            "address-comments"
+        );
         let conflict = Evidence {
             conflict: true,
             ..evidence("running")

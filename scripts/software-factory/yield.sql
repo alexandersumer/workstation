@@ -1,7 +1,7 @@
 -- Factory yield over the last three days. Compare before and after harness changes:
 -- sqlite3 -readonly -header -column "file:$WORKSPACE/.artifacts/software-factory/state.sqlite3?mode=ro" < yield.sql
-SELECT lane, count(*) AS runs, sum(advanced > 0) AS advancing_runs,
-       round(100.0 * sum(advanced = 0) / count(*)) AS idle_pct,
+SELECT lane, count(*) AS runs, sum(advanced > 0) AS runs_with_activity,
+       round(100.0 * sum(coalesce(advanced,0) = 0) / count(*)) AS idle_pct,
        round(avg(ended - started) / 60.0, 1) AS avg_minutes
 FROM runs
 WHERE ended IS NOT NULL AND started > strftime('%s', 'now', '-3 days')
@@ -9,6 +9,8 @@ GROUP BY lane ORDER BY runs DESC;
 
 SELECT count(*) FILTER (WHERE state = 'verified') AS verified,
        count(*) FILTER (WHERE state = 'verified' AND key GLOB 'pr:*:merge') AS verified_merge_records,
+       count(*) FILTER (WHERE state = 'verified' AND key GLOB 'pr:*:runtime') AS verified_runtime_records,
+       count(*) FILTER (WHERE state = 'verified' AND key GLOB 'pr:*:rollout:*') AS verified_rollout_records,
        count(*) FILTER (WHERE state = 'verified' AND key GLOB 'ask:*') AS verified_asks,
        count(*) FILTER (WHERE state = 'canceled') AS canceled,
        round(100.0 * sum(state = 'canceled') / count(*)) AS churn_pct,
