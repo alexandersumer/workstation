@@ -136,7 +136,12 @@ class Api(http.server.BaseHTTPRequestHandler):
                    "reason": "conflicts" if n == 2 else "clean"}
             approvals = {"type": "standard_merge_check", "status": "PASSED",
                          "check": {"kind": "minimum_approvals"}, "requirement": {"minimum_approvals": 1}}
-            return self.respond(200, {"values": [git, approvals]})
+            gates = [{"type": "custom_pre_merge_check", "status": "FAILED", "blocking": False,
+                      "check": {"name": "Optional"}}]
+            if n == 3:
+                gates.append({"type": "custom_pre_merge_check", "status": "FAILED", "blocking": True,
+                              "check": {"name": "Risk Mitigation"}})
+            return self.respond(200, {"values": [git, approvals, *gates]})
         if suffix == "/tasks":
             return self.respond(200, {"values": [{"id": 70, "state": "UNRESOLVED", "content": {"raw": "Add the\nmissing test"}},
                                                  {"id": 71, "state": "RESOLVED", "content": {"raw": "Done"}}] if n == 4 else []})

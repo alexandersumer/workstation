@@ -27,7 +27,7 @@ const COMMENT_FIELDS: &str = concat!(
 const TASK_FIELDS: &str = "pagelen=100&fields=next,values.id,values.state,values.content.raw";
 const CHECK_FIELDS: &str = concat!(
     "pagelen=100&fields=next,values.type,values.status,values.reason,",
-    "values.check.kind,values.requirement.minimum_approvals"
+    "values.blocking,values.check.kind,values.check.name,values.check.id,values.requirement.minimum_approvals"
 );
 const DETAIL_FIELDS: &str = concat!(
     "fields=source.branch.name,source.commit.hash,participants.approved,",
@@ -151,7 +151,10 @@ fn describe(
                 _ => None,
             },
         );
+    // Preserve the provider's blocking decision. A failed optional check is not a hold.
+    let blocking_checks: Vec<_> = checks.iter().filter(|c| c["blocking"] == true).collect();
     let next = next_step(&Evidence {
+        provider_blocked: !blocking_checks.is_empty(),
         ci,
         conflict: conflict == Some(true),
         comments_open: !unaddressed.is_empty(),
@@ -165,6 +168,7 @@ fn describe(
         &tasks,
         conflict,
         &reports,
+        &blocking_checks,
     );
     let item = json!({
         "id": id,
@@ -179,6 +183,7 @@ fn describe(
         "failed_steps": failed_steps,
         "unaddressed": unaddressed,
         "open_tasks": open_tasks,
+        "blocking_checks":blocking_checks,
         "reports": reports,
         "reports_error": reports_error,
         "conflict": conflict,
@@ -197,6 +202,7 @@ struct Evidence {
     conflict: bool,
     comments_open: bool,
     required_changes: bool,
+    provider_blocked: bool,
     approved: bool,
 }
 
@@ -209,6 +215,8 @@ fn next_step(evidence: &Evidence) -> &'static str {
         "resolve-conflict"
     } else if evidence.required_changes {
         "address-comments"
+    } else if evidence.provider_blocked && evidence.ci != "running" && evidence.approved {
+        "check-merge-gates"
     } else if evidence.comments_open {
         // Last speaker is a discovery signal. Only a full thread read can establish actionability.
         "review-comments"
@@ -379,6 +387,7 @@ fn blocker_key(
     tasks: &[Value],
     conflict: Option<bool>,
     reports: &[Value],
+    blocking_checks: &[&Value],
 ) -> String {
     let mut threads: Vec<String> = unaddressed
         .iter()
@@ -405,6 +414,12 @@ fn blocker_key(
                 .map(move |a| format!("{title}|{}|{}|{}", a["path"], a["line"], a["summary"]))
         })
         .collect();
+    findings.extend(blocking_checks.iter().map(|check| {
+        format!(
+            "gate:{}|{}|{}",
+            check["type"], check["check"], check["status"]
+        )
+    }));
     findings.sort();
     let material = format!("{head}\n{threads:?}\n{steps:?}\n{open:?}\n{conflict:?}\n{findings:?}");
     // FNV-1a: stable across Rust releases, unlike the std hasher.
@@ -522,6 +537,7 @@ mod tests {
             conflict: false,
             comments_open: false,
             required_changes: false,
+            provider_blocked: false,
             approved: true,
         }
     }
@@ -559,6 +575,17 @@ mod tests {
     }
 
     #[test]
+    fn required_provider_check_prevents_queueing_even_with_green_ci() {
+        let mut pr = evidence("green");
+        pr.provider_blocked = true;
+        assert_eq!(next_step(&pr), "check-merge-gates");
+        pr.comments_open = true;
+        assert_eq!(next_step(&pr), "check-merge-gates");
+        pr.conflict = true;
+        assert_eq!(next_step(&pr), "resolve-conflict");
+    }
+
+    #[test]
     fn green_ci_with_approvals_is_ready_and_without_them_awaits_approval() {
         assert_eq!(next_step(&evidence("green")), "ready-to-queue");
         let unapproved = Evidence {
@@ -571,7 +598,7 @@ mod tests {
     #[test]
     fn the_blocker_key_ignores_order_and_changes_with_the_head() {
         let threads = |ids: [u64; 2]| ids.map(|t| json!({"thread": t})).to_vec();
-        let key = |head, ids| blocker_key(head, &threads(ids), &[], &[], Some(false), &[]);
+        let key = |head, ids| blocker_key(head, &threads(ids), &[], &[], Some(false), &[], &[]);
         assert_eq!(key("a", [1, 2]), key("a", [2, 1]));
         assert_ne!(key("a", [1, 2]), key("b", [1, 2]));
         assert_ne!(key("a", [1, 2]), key("a", [1, 3]));

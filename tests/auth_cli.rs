@@ -2599,6 +2599,12 @@ fn factory_blockers_classify_each_open_pr_from_ci_conflicts_comments_and_approva
     assert_eq!(items[1]["ci"], "green");
     assert_eq!(items[1]["conflict"], true);
     assert_eq!(items[2]["conflict"], false);
+    assert_eq!(items[2]["blocking_checks"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        items[2]["blocking_checks"][0]["check"]["name"],
+        "Risk Mitigation"
+    );
+    assert_eq!(items[4]["blocking_checks"], json!([]));
     assert_eq!(items[4]["ci"], "running");
     assert_eq!(items[4]["approvals"], 1);
     assert_eq!(items[3]["approvals"], 0);
