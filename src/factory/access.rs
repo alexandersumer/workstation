@@ -22,7 +22,7 @@ pub(super) enum Profile {
 }
 
 pub(super) const RECOVERY_GUIDE: &str =
-    "https://github.com/alexandersumer/workstation/blob/main/docs/software-factory.md#recover-factory-access";
+    "https://github.com/simply-alexander/workstation/blob/main/docs/software-factory.md#recover-factory-access";
 
 pub(super) fn profile(key: &str) -> Option<&str> {
     let profile = key.strip_prefix("access:")?;
