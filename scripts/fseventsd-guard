@@ -6,8 +6,18 @@
 #   fseventsd-guard uninstall                                    (root)
 set -u
 SELF=${0:A}
-LABEL=io.github.alexandersumer.fseventsd-guard
+# Keep the label of a previously installed job to avoid a second schedule.
 BIN=/usr/local/libexec/fseventsd-guard
+LABEL=local.fseventsd-guard
+existing=(/Library/LaunchDaemons/io.github.*.fseventsd-guard.plist(N.))
+(( ${#existing} <= 1 )) || { print -u2 "Ambiguous installed job"; exit 1; }
+if (( ${#existing} )); then
+  LABEL=${existing[1]:t:r}
+  [[ "$LABEL" != *[^a-zA-Z0-9.-]* &&
+     "$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$existing[1]")" == "$BIN" &&
+     "$(/usr/bin/plutil -extract Label raw -o - "$existing[1]")" == "$LABEL" ]] ||
+    { print -u2 "Unrecognized installed job"; exit 1; }
+fi
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 LOG=/Library/Logs/fseventsd-guard.log
 CEILING=2000000000

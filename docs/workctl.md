@@ -36,7 +36,7 @@ The installer updates these managed files:
 | `~/.local/bin/workctl` | Public CLI |
 | `~/.local/bin/workstation-tools` | Configuration installer and repository checks |
 | `~/.local/share/zsh/site-functions/_workctl` | Generated zsh completions |
-| `~/Library/LaunchAgents/io.github.alexandersumer.workctl.docker-image-clean.plist` | Hourly [Docker image cleanup](#scheduled-cleanup) on macOS |
+| `~/Library/LaunchAgents/local.workctl.docker-image-clean.plist` | Hourly [Docker image cleanup](#scheduled-cleanup) on macOS |
 
 Binary replacement is atomic. The installer checks managed-file ownership before
 replacing files and creates completion directories with permissions accepted by
@@ -591,7 +591,7 @@ Both wait 90 minutes after a restart so the agent gets its first turn. To verify
 the job at any time, start it through launchd and read its result:
 
 ```sh
-launchctl kickstart -p gui/$(id -u)/io.github.alexandersumer.workctl.docker-image-clean
+launchctl kickstart -p gui/$(id -u)/local.workctl.docker-image-clean
 tail -n 1 ~/Library/Logs/workctl-docker-image-clean.log
 ```
 

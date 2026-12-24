@@ -701,7 +701,7 @@ fn install_workctl(home: &Path) -> Result<()> {
     println!("Installed zsh completion -> {}", completion.display());
     let docker_agent = crate::launchd::install(home);
     let factory_agent = watchdog
-        .map(|plist| crate::launchd::refresh(home, crate::factory::watchdog::LABEL, &plist))
+        .map(|plist| crate::launchd::refresh(home, &crate::factory::watchdog::label(home)?, &plist))
         .transpose();
     docker_agent.and(factory_agent.map(|_| ()))
 }

@@ -336,10 +336,25 @@ const MERGE_CADENCE: i64 = 600;
 const STALE_AFTER: i64 = 86_400;
 /// Work waiting on the user, whichever name a worker recorded.
 const USER_OWNER: &str = "alexander";
-const USER_ALIASES: [&str; 3] = ["Alexander Sumer", "Alexander", "asumer"];
+
+fn user_aliases() -> Vec<String> {
+    let mut aliases = vec!["Alexander".to_owned()];
+    if let Some(home) = std::env::var_os("HOME") {
+        if let Ok(text) = fs::read_to_string(Path::new(&home).join(".config/workctl/owner-aliases"))
+        {
+            aliases.extend(
+                text.lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+    }
+    aliases
+}
 
 fn canonical_owner(owner: String) -> String {
-    if USER_ALIASES.contains(&owner.as_str()) {
+    if user_aliases().contains(&owner) {
         USER_OWNER.into()
     } else {
         owner
@@ -625,10 +640,10 @@ fn open(workspace: &Path, timestamp: i64) -> Result<Connection> {
             tx.execute_batch(include_str!("factory/repair.sql"))?;
         }
         if version < 4 {
-            for alias in USER_ALIASES {
+            for alias in user_aliases() {
                 tx.execute(
                     "UPDATE work SET owner=?1 WHERE owner=?2",
-                    [USER_OWNER, alias],
+                    [USER_OWNER, &alias],
                 )?;
             }
             tx.execute_batch(include_str!("factory/progress.sql"))?;

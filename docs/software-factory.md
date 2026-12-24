@@ -59,7 +59,7 @@ A lane that hits a problem with its own task or environment (a tool that fails, 
 
 On Codex use `get_usage_limits` from the app. Prefer `rateLimitsByLimitId.codex` and fall back to `rateLimits` for Codex. Use `individualLimit.remainingPercent` from the current reading. Above 20% is normal, 10–20% is throttle and below 10% is stop. Stop on missing or invalid quota, exhausted windows, denied usage or a spend block. Never buy credits. Record the source and mode.
 
-The Claude monthly ceiling is $10,000. Start with `get_usage` and run `python3 -I scripts/software-factory/budget.py --cache /Users/asumer/atlassian/.artifacts/software-factory/budget.json --spent USD` using `plan.extraUsage.spent`. When the reading is missing or invalid, replace `--spent USD` with `--unavailable`. Record mode and usage source. A cached reading from the same month up to one hour old permits at most throttle. Missing or stale data and script failures mean stop.
+The Claude monthly ceiling is $10,000. Start with `get_usage` and run `python3 -I scripts/software-factory/budget.py --cache $HOME/atlassian/.artifacts/software-factory/budget.json --spent USD` using `plan.extraUsage.spent`. When the reading is missing or invalid, replace `--spent USD` with `--unavailable`. Record mode and usage source. A cached reading from the same month up to one hour old permits at most throttle. Missing or stale data and script failures mean stop.
 
 - Normal runs the lane as scheduled.
 - Throttle defers Review, Intake and Robustness. Resume dispatches each driver at most once every two hours. Keep Inbox, Merge, Rollout and Cleanup.

@@ -132,7 +132,10 @@ Expected symlink behavior:
 - `~/.config/ghostty/config` links to this workstation checkout's `ghostty/config` file.
 - `~/Library/Application Support/com.mitchellh.ghostty/config` is absent so Ghostty loads the managed config only once.
 - `~/.local/bin/workstation-tools` and `~/.local/bin/workctl` are runnable copies of the Rust multicall executable.
-- On macOS, `~/Library/LaunchAgents/io.github.alexandersumer.workctl.docker-image-clean.plist` is a generated regular file that runs the installed `workctl` hourly. It is loaded only when installing into the current account's own home.
+- The `blog` alias uses `~/src/blog`, which can be a symlink to the website checkout.
+- Keep optional factory owner aliases in `~/.config/workctl/owner-aliases`, one per line.
+- To retain an existing launchd namespace, put its prefix (the part before `.workctl.`) in `~/.config/workctl/launchd-namespace` before installing. The default is `local`.
+- On macOS, `~/Library/LaunchAgents/local.workctl.docker-image-clean.plist` is a generated regular file that runs the installed `workctl` hourly. It is loaded only when installing into the current account's own home.
 - Codex runs directly from the official Homebrew installation. The shell prefers `/opt/homebrew/bin` over older `/usr/local/bin` tools; no config-repair wrapper is installed.
 - `~/.codex/skills/.system` remains a Codex-owned directory with Codex system skills.
 - Each custom skill is discovered through `~/.agents/skills` and linked individually into `~/.claude/skills`. Old managed `~/.codex/skills/<name>` links are removed.

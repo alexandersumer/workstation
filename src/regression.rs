@@ -1427,7 +1427,7 @@ fn test_project_alias_zsh_wiring() -> Result<()> {
         "atlassian/convo-ai",
         "atlassian/convo-ai-test",
         "atlassian/sandboxes",
-        "src/alexandersumer.com",
+        "src/blog",
     ] {
         fs::create_dir_all(home.path().join(dir))
             .map_err(|err| format!("cannot create zsh alias fixture dir {dir}: {err}"))?;
@@ -1451,7 +1451,7 @@ fn test_project_alias_zsh_wiring() -> Result<()> {
 
 source "{}"
 expect_alias atlassian "cd $HOME/atlassian"
-expect_alias blog "cd $HOME/src/alexandersumer.com"
+expect_alias blog "cd $HOME/src/blog"
 expect_alias atlassian-sandbox "cd $HOME/atlassian/sandboxes"
 expect_alias alta "cd $HOME/atlassian/alta"
 expect_alias alta-contrib "cd $HOME/atlassian/alta-contrib"

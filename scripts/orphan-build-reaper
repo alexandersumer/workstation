@@ -8,8 +8,18 @@
 #   orphan-build-reaper uninstall
 set -u
 SELF=${0:A}
-LABEL=io.github.alexandersumer.orphan-build-reaper
+# Keep the label of a previously installed job to avoid a second schedule.
 BIN=$HOME/.local/libexec/orphan-build-reaper
+LABEL=local.orphan-build-reaper
+existing=($HOME/Library/LaunchAgents/io.github.*.orphan-build-reaper.plist(N.))
+(( ${#existing} <= 1 )) || { print -u2 "Ambiguous installed job"; exit 1; }
+if (( ${#existing} )); then
+  LABEL=${existing[1]:t:r}
+  [[ "$LABEL" != *[^a-zA-Z0-9.-]* &&
+     "$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$existing[1]")" == "$BIN" &&
+     "$(/usr/bin/plutil -extract Label raw -o - "$existing[1]")" == "$LABEL" ]] ||
+    { print -u2 "Unrecognized installed job"; exit 1; }
+fi
 PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
 LOG=$HOME/Library/Logs/orphan-build-reaper.log
 STATE=$HOME/Library/Caches/orphan-build-reaper/seen

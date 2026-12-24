@@ -3,7 +3,25 @@ use crate::error::Result;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const LABEL: &str = "io.github.alexandersumer.workctl.docker-image-clean";
+pub(crate) fn agent_label(home: &Path, job: &str) -> Result<String> {
+    let namespace = match fs::read_to_string(home.join(".config/workctl/launchd-namespace")) {
+        Ok(value) => value,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "local".into(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let namespace = namespace.trim();
+    if namespace.split('.').any(|part| {
+        part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return Err("invalid launchd namespace".into());
+    }
+    Ok(format!("{namespace}.workctl.{job}"))
+}
+
+fn label(home: &Path) -> Result<String> {
+    agent_label(home, "docker-image-clean")
+}
+
 /// A fresh build has two hours to start its container before it can be removed.
 const ARGUMENTS: [&str; 11] = [
     "docker",
@@ -23,12 +41,14 @@ const OVERDUE_SECONDS: u64 = 3 * 3600;
 /// After a restart the agent gets its first hourly turn before it can be overdue.
 const SETTLE_SECONDS: u64 = 90 * 60;
 
-fn plist_path(home: &Path) -> PathBuf {
-    home.join("Library/LaunchAgents")
-        .join(format!("{LABEL}.plist"))
+fn plist_path(home: &Path) -> Result<PathBuf> {
+    Ok(home
+        .join("Library/LaunchAgents")
+        .join(format!("{}.plist", label(home)?)))
 }
 
 fn render(home: &Path) -> Result<String> {
+    let label = label(home)?;
     let home = home
         .to_str()
         .ok_or("launch agent requires a UTF-8 home directory")?
@@ -48,7 +68,7 @@ fn render(home: &Path) -> Result<String> {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>{LABEL}</string>
+  <string>{label}</string>
   <key>ProgramArguments</key>
   <array>
     <string>{home}/.local/bin/workctl</string>
@@ -105,8 +125,8 @@ fn service(label: &str) -> (String, String) {
     (domain, service)
 }
 
-fn loaded() -> Result<bool> {
-    let (_, service) = service(LABEL);
+fn loaded(home: &Path) -> Result<bool> {
+    let (_, service) = service(&label(home)?);
     is_loaded(&service)
 }
 
@@ -179,7 +199,7 @@ pub(crate) fn pending(home: &Path) -> Result<bool> {
     if !cfg!(target_os = "macos") {
         return Ok(false);
     }
-    let target = plist_path(home);
+    let target = plist_path(home)?;
     match fs::symlink_metadata(&target) {
         Ok(metadata) if metadata.is_file() => Ok(fs::read(&target)
             .map_err(|error| format!("{}: {error}", target.display()))?
@@ -197,7 +217,7 @@ pub(crate) fn install(home: &Path) -> Result<()> {
     if !cfg!(target_os = "macos") {
         return Ok(());
     }
-    let target = plist_path(home);
+    let target = plist_path(home)?;
     let expected = render(home)?;
     let changed = pending(home)?;
     if changed {
@@ -222,7 +242,7 @@ pub(crate) fn install(home: &Path) -> Result<()> {
         staged.persist(&target).map_err(|error| error.to_string())?;
         println!("Installed launch agent -> {}", target.display());
     }
-    refresh(home, LABEL, &target)
+    refresh(home, &label(home)?, &target)
 }
 
 /// Read-only drift report for `workctl doctor --managed`.
@@ -230,7 +250,7 @@ pub(crate) fn diagnostics(home: &Path) -> Result<Vec<String>> {
     if !cfg!(target_os = "macos") {
         return Ok(Vec::new());
     }
-    let target = plist_path(home);
+    let target = plist_path(home)?;
     if fs::read(&target).ok().as_deref() != Some(render(home)?.as_bytes()) {
         return Ok(vec![
             "managed Docker image cleanup launch agent is missing or differs from this executable"
@@ -238,7 +258,7 @@ pub(crate) fn diagnostics(home: &Path) -> Result<Vec<String>> {
         ]);
     }
     if account_home(home) {
-        if !loaded()? {
+        if !loaded(home)? {
             return Ok(vec![
                 "managed Docker image cleanup launch agent is not loaded".into(),
             ]);
@@ -306,10 +326,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retain_local_namespace_and_reject_invalid_labels() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".config/workctl");
+        fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("launchd-namespace");
+        fs::write(&config, "io.github.example\n").unwrap();
+        assert!(render(home.path())
+            .unwrap()
+            .contains("<string>io.github.example.workctl.docker-image-clean</string>"));
+        fs::write(&config, "../other").unwrap();
+        assert!(plist_path(home.path()).is_err());
+    }
+
+    #[test]
     fn agent_runs_the_installed_workctl_hourly_with_a_docker_path_and_escaped_home() {
         let plist = render(Path::new("/Users/a&b")).unwrap();
         for expected in [
-            "<string>io.github.alexandersumer.workctl.docker-image-clean</string>",
+            "<string>local.workctl.docker-image-clean</string>",
             "<string>/Users/a&amp;b/.local/bin/workctl</string>\n    <string>docker</string>\n    <string>image</string>\n    <string>clean</string>\n    <string>--max-used-space</string>\n    <string>80GB</string>\n    <string>--older-than</string>\n    <string>2h</string>\n    <string>--apply</string>\n    <string>--heartbeat</string>\n    <string>--start-docker-desktop</string>\n    <string>--json</string>\n    <string>--docker-socket</string>\n    <string>/Users/a&amp;b/.docker/run/docker.sock</string>\n  </array>",
             "<string>/Users/a&amp;b/.docker/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>",
             "<key>StartCalendarInterval</key>\n  <dict>\n    <key>Minute</key>\n    <integer>0</integer>\n  </dict>",

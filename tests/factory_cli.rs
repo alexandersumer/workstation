@@ -8,7 +8,15 @@ struct Factory(tempfile::TempDir);
 
 impl Factory {
     fn new() -> Self {
-        Self(tempfile::tempdir().unwrap())
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join(".config/workctl");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("owner-aliases"),
+            "Alexandra Example\naexample\n",
+        )
+        .unwrap();
+        Self(root)
     }
 
     fn path(&self) -> &Path {
@@ -17,6 +25,7 @@ impl Factory {
 
     fn invoke(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_workctl"))
+            .env("HOME", self.path())
             .args(["--json", "factory", "--workspace"])
             .arg(self.path())
             .args(args)
@@ -38,7 +47,7 @@ impl Factory {
             && after("--dependency").is_none()
             && after("--owner").is_some_and(|owner| {
                 !owner.starts_with("chat:")
-                    && !["alexander", "asumer", "Alexander Sumer"].contains(&owner)
+                    && !["alexander", "aexample", "Alexandra Example"].contains(&owner)
             })
         {
             args.extend(["--dependency", "https://example.test/asked"]);
@@ -1724,9 +1733,9 @@ fn a_wait_left_unchanged_for_a_day_surfaces_as_stale_work_for_one_user_owner() {
             "Link",
         ])
     };
-    put("parked", "Alexander Sumer", "blocked");
+    put("parked", "Alexandra Example", "blocked");
     put("gated", "chat:local/1", "waiting");
-    put("fresh", "asumer", "waiting");
+    put("fresh", "aexample", "waiting");
     put("done", "chat:local/1", "verified");
     factory
         .db()
@@ -1744,7 +1753,7 @@ fn a_wait_left_unchanged_for_a_day_surfaces_as_stale_work_for_one_user_owner() {
         .map(|i| i["key"].clone())
         .collect();
     assert_eq!(keys, [json!("gated"), json!("parked")]);
-    let mine = factory.run(&["list", "--owner", "asumer"])["items"].clone();
+    let mine = factory.run(&["list", "--owner", "aexample"])["items"].clone();
     assert_eq!(mine.as_array().unwrap().len(), 2);
 
     let report = factory.run(&["status"]);
@@ -1785,7 +1794,7 @@ fn upgrading_the_ledger_merges_the_user_owner_spellings() {
         .unwrap();
     db.execute(
         "INSERT INTO work(key,repo,source,criterion,owner,next_action,capability,due,state,evidence,admitted,updated)
-         VALUES('legacy','w/r','explicit','c','Alexander Sumer','n','build',1,'waiting','e',0,unixepoch())",
+         VALUES('legacy','w/r','explicit','c','Alexandra Example','n','build',1,'waiting','e',0,unixepoch())",
         [],
     )
     .unwrap();
@@ -3717,8 +3726,8 @@ fn a_new_key_with_whitespace_or_excess_length_is_refused() {
     }
     assert!(put(&"k".repeat(200)).status.success());
     for key in [
-        "pr:bitbucket/atlassian/alta//Users/asumer/atlassian/10042pproval:850ac7efb545",
-        "/Users/asumer/atlassian/pr:bitbucket/atlassian/alta/10099pproval:fa20d2b4cae0",
+        "pr:bitbucket/atlassian/alta//Users/example/atlassian/10042pproval:850ac7efb545",
+        "/Users/example/atlassian/pr:bitbucket/atlassian/alta/10099pproval:fa20d2b4cae0",
     ] {
         let output = put(key);
         assert!(String::from_utf8_lossy(&output.stdout).contains("must not contain a local path"));

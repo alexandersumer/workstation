@@ -1022,11 +1022,7 @@ fn interactive_shells_warn_only_when_the_scheduled_docker_cleanup_is_overdue() {
         "no agent installed, nothing to watch"
     );
     fs::create_dir_all(&agents).unwrap();
-    fs::write(
-        agents.join("io.github.alexandersumer.workctl.docker-image-clean.plist"),
-        "",
-    )
-    .unwrap();
+    fs::write(agents.join("local.workctl.docker-image-clean.plist"), "").unwrap();
     assert!(warns(true, long_ago), "an agent that never succeeded");
     assert!(!warns(false, long_ago), "scripts stay quiet");
     assert!(
@@ -1075,7 +1071,7 @@ fn install_manages_the_docker_cleanup_launch_agent_and_never_loads_an_isolated_h
     );
     let agent = home
         .path()
-        .join("Library/LaunchAgents/io.github.alexandersumer.workctl.docker-image-clean.plist");
+        .join("Library/LaunchAgents/local.workctl.docker-image-clean.plist");
     let plist = fs::read_to_string(&agent).unwrap();
     assert!(plist.contains("/.local/bin/workctl</string>\n    <string>docker</string>"));
     assert_eq!(

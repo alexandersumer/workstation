@@ -118,7 +118,7 @@ alias vi="nvim"
 alias clear="echo 'The clear command is disabled.'"
 
 # Project navigation
-alias blog="cd $HOME/src/alexandersumer.com"
+alias blog="cd $HOME/src/blog"
 
 __alias_atlassian_project() {
   local __project_name="$1"
@@ -236,9 +236,14 @@ __docker_image_clean_overdue() {
   (( EPOCHSECONDS - boot > 5400 ))
 }
 
-if [[ -o interactive && -e ~/Library/LaunchAgents/io.github.alexandersumer.workctl.docker-image-clean.plist ]] && __docker_image_clean_overdue; then
+__agent_namespace=local
+if [[ -r "$HOME/.config/workctl/launchd-namespace" ]]; then
+  __agent_namespace=$(<"$HOME/.config/workctl/launchd-namespace")
+fi
+if [[ -o interactive && -e ~/Library/LaunchAgents/${__agent_namespace}.workctl.docker-image-clean.plist ]] && __docker_image_clean_overdue; then
   printf '\033[33mwarning: scheduled Docker image cleanup has not succeeded for over 3 hours; run: workctl doctor --managed\033[0m\n' >&2
 fi
+unset __agent_namespace
 
 ########################################
 # Tool initialization (lazy loading)
@@ -339,4 +344,4 @@ if [ -f "$HOME/.afm-bin-path-manager.zsh" ]; then source "$HOME/.afm-bin-path-ma
 [ -f "$HOME/.git-doctor/env.sh" ] && source "$HOME/.git-doctor/env.sh"
 
 # Vite+ bin (https://viteplus.dev)
-. "/Users/asumer/.config/vite-plus/env"
+[[ ! -r "$HOME/.config/vite-plus/env" ]] || . "$HOME/.config/vite-plus/env"

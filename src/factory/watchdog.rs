@@ -8,7 +8,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(crate) const LABEL: &str = "io.github.alexandersumer.workctl.software-factory";
+pub(crate) fn label(home: &Path) -> crate::error::Result<String> {
+    crate::launchd::agent_label(home, "software-factory")
+}
+
 /// Free-space floors for the workspace volume; each crossing notifies once.
 const DISK_FLOORS: [(u128, &str); 2] = [
     (10_000_000_000, "Disk nearly full: under 10 GB free"),
@@ -67,7 +70,7 @@ fn escape(value: &Path) -> Result<String> {
         .replace('>', "&gt;"))
 }
 
-fn definition(workspace: &Path, executable: &Path) -> Result<String> {
+fn definition(label: &str, workspace: &Path, executable: &Path) -> Result<String> {
     let workspace = escape(workspace)?;
     let executable = escape(executable)?;
     Ok(format!(
@@ -75,7 +78,7 @@ fn definition(workspace: &Path, executable: &Path) -> Result<String> {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key><string>{LABEL}</string>
+    <key>Label</key><string>{label}</string>
     <key>ProgramArguments</key>
     <array>
         <string>{executable}</string><string>factory</string>
@@ -95,9 +98,10 @@ pub(crate) fn installed_agent(home: &Path) -> Result<Option<PathBuf>> {
     if !cfg!(target_os = "macos") {
         return Ok(None);
     }
+    let label = label(home)?;
     let path = home
         .join("Library/LaunchAgents")
-        .join(format!("{LABEL}.plist"));
+        .join(format!("{label}.plist"));
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => {
@@ -124,7 +128,8 @@ pub(crate) fn installed_agent(home: &Path) -> Result<Option<PathBuf>> {
     }
     let workspace = PathBuf::from(String::from_utf8(workspace.stdout)?);
     if !workspace.is_absolute()
-        || fs::read_to_string(&path)? != definition(&workspace, &home.join(".local/bin/workctl"))?
+        || fs::read_to_string(&path)?
+            != definition(&label, &workspace, &home.join(".local/bin/workctl"))?
     {
         return Err(format!(
             "{} differs from the managed watchdog definition",
@@ -179,8 +184,10 @@ pub(super) fn run(workspace: &Path, command: Action, now: i64) -> Result<Value> 
             Ok(json!({"desktop_notifications": notifications_enabled(&conn)?}))
         }
         Action::Plist | Action::Install { apply: false } => {
-            let contents = definition(&workspace, &std::env::current_exe()?)?;
-            Ok(json!({"label":LABEL,"plist":contents}))
+            let home = std::env::home_dir().ok_or("missing home directory")?;
+            let label = label(&home)?;
+            let contents = definition(&label, &workspace, &std::env::current_exe()?)?;
+            Ok(json!({"label":label,"plist":contents}))
         }
         Action::Install { apply: true } => install(&workspace),
     }
@@ -349,8 +356,9 @@ fn install(workspace: &Path) -> Result<Value> {
     {
         return Err("run watchdog installation with the installed workctl binary".into());
     }
-    let path = agents.join(format!("{LABEL}.plist"));
-    let contents = definition(workspace, &executable)?;
+    let label = label(&home)?;
+    let path = agents.join(format!("{label}.plist"));
+    let contents = definition(&label, workspace, &executable)?;
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() && fs::read_to_string(&path)? == contents => {}
         Ok(_) => {
@@ -367,8 +375,8 @@ fn install(workspace: &Path) -> Result<Value> {
         }
         Err(error) => return Err(error.into()),
     }
-    crate::launchd::refresh(&home, LABEL, &path)?;
-    let service = format!("gui/{uid}/{LABEL}");
+    crate::launchd::refresh(&home, &label, &path)?;
+    let service = format!("gui/{uid}/{label}");
     if !Command::new("/bin/launchctl")
         .args(["print", &service])
         .output()?
@@ -377,7 +385,7 @@ fn install(workspace: &Path) -> Result<Value> {
     {
         return Err("watchdog was not visible after installation".into());
     }
-    Ok(json!({"label":LABEL,"path":path,"loaded":true}))
+    Ok(json!({"label":label,"path":path,"loaded":true}))
 }
 
 fn account_home(uid: libc::uid_t) -> Result<PathBuf> {
@@ -401,18 +409,19 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
         assert_eq!(installed_agent(root).unwrap(), None);
+        let label = label(root).unwrap();
         let path = root
             .join("Library/LaunchAgents")
-            .join(format!("{LABEL}.plist"));
+            .join(format!("{label}.plist"));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let workspace = root.join("research & development");
         let binary = root.join(".local/bin/workctl");
-        fs::write(&path, definition(&workspace, &binary).unwrap()).unwrap();
+        fs::write(&path, definition(&label, &workspace, &binary).unwrap()).unwrap();
         assert_eq!(installed_agent(root).unwrap(), Some(path.clone()));
 
         fs::write(
             &path,
-            definition(&workspace, &root.join("other-workctl")).unwrap(),
+            definition(&label, &workspace, &root.join("other-workctl")).unwrap(),
         )
         .unwrap();
         assert!(installed_agent(root).is_err());

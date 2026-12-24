@@ -108,11 +108,11 @@
         },
         {
           "pid": 77045,
-          "command": "gh run view 40828346410 --repo alexandersumer/workstation --json status,conclusion,jobs,updatedAt"
+          "command": "gh run view 40828346410 --repo simply-alexander/workstation --json status,conclusion,jobs,updatedAt"
         },
         {
           "pid": 77046,
-          "command": "gh run view 40828347009 --repo alexandersumer/workstation --json status,conclusion,jobs,updatedAt"
+          "command": "gh run view 40828347009 --repo simply-alexander/workstation --json status,conclusion,jobs,updatedAt"
         }
       ]
     },
@@ -123,12 +123,12 @@
         "view",
         "40856634329",
         "--repo",
-        "alexandersumer/workstation",
+        "simply-alexander/workstation",
         "--json",
         "status,conclusion,jobs,updatedAt"
       ],
       "attempt": 1,
-      "error": "Command ['gh', 'run', 'view', '40856634329', '--repo', 'alexandersumer/workstation', '--json', 'status,conclusion,jobs,updatedAt'] returned non-zero exit status 1.",
+      "error": "Command ['gh', 'run', 'view', '40856634329', '--repo', 'simply-alexander/workstation', '--json', 'status,conclusion,jobs,updatedAt'] returned non-zero exit status 1.",
       "validation_rerun": false
     },
     {
@@ -138,12 +138,12 @@
         "view",
         "40856634329",
         "--repo",
-        "alexandersumer/workstation",
+        "simply-alexander/workstation",
         "--json",
         "status,conclusion,jobs,updatedAt"
       ],
       "attempt": 2,
-      "error": "Command ['gh', 'run', 'view', '40856634329', '--repo', 'alexandersumer/workstation', '--json', 'status,conclusion,jobs,updatedAt'] returned non-zero exit status 1.",
+      "error": "Command ['gh', 'run', 'view', '40856634329', '--repo', 'simply-alexander/workstation', '--json', 'status,conclusion,jobs,updatedAt'] returned non-zero exit status 1.",
       "validation_rerun": false
     },
     {
@@ -153,12 +153,12 @@
         "view",
         "40856634329",
         "--repo",
-        "alexandersumer/workstation",
+        "simply-alexander/workstation",
         "--json",
         "status,conclusion,jobs,updatedAt"
       ],
       "attempt": 3,
-      "error": "Command ['gh', 'run', 'view', '40856634329', '--repo', 'alexandersumer/workstation', '--json', 'status,conclusion,jobs,updatedAt'] returned non-zero exit status 1.",
+      "error": "Command ['gh', 'run', 'view', '40856634329', '--repo', 'simply-alexander/workstation', '--json', 'status,conclusion,jobs,updatedAt'] returned non-zero exit status 1.",
       "validation_rerun": false
     }
   ],
